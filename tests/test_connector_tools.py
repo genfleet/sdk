@@ -185,6 +185,46 @@ async def test_a_non_2xx_api_answer_is_a_result(proxy):
     assert (got["status"], got["ok"], got["truncated"], got["note"]) == (404, False, True, "cut at 64 KB")
 
 
+#: A built-in Google Workspace tool's answer (ADR-0050): the backend's
+#: ``{tool, ...result}``, with none of an API call's or a send's fields.
+DRIVE_SEARCH_ANSWERS = [
+    {"tool": "google__drive_search", "files": [], "next_page_token": None},
+    {"tool": "google__drive_search", "files": [{
+        "id": "1AbC", "name": "01_Central_Heating", "type": "text",
+        "modified": "2026-12-01T10:00:00.000Z", "link": "https://docs.google.com/document/d/1AbC/edit",
+    }], "next_page_token": "tok"},
+]
+
+
+@pytest.mark.parametrize("answer", DRIVE_SEARCH_ANSWERS)
+async def test_a_built_in_tools_result_reaches_the_model(proxy, answer):
+    """GF-469: a Google tool's 200 answer was read as unreadable, and the call failed."""
+    proxy.responses = [(200, answer)]
+    tool = _tool("erp__create_lead")
+    text, ok = await call_within(TURN, tool.call_reporting(ToolCall(id="c1", name="erp__create_lead", arguments={"phone": "1"})))
+    assert ok is True
+    assert json.loads(text) == answer
+    assert len(proxy.calls) == 1
+
+
+def test_a_drive_search_answer_is_not_the_245_character_failure():
+    """The text staging's tool stream counted (error_chars=245) for google__drive_search."""
+    text, ok = ct._answer_text("google__drive_search", DRIVE_SEARCH_ANSWERS[0], asked_quote=False)
+    assert ok is True and "may already have completed" not in text
+
+
+@pytest.mark.parametrize("answer", [{}, {"tool": "google__drive_search"}])
+def test_an_answer_with_no_result_is_still_unreadable(answer):
+    text, ok = ct._answer_text("google__drive_search", answer, asked_quote=False)
+    assert ok is False
+    assert text == (
+        "google__drive_search may already have completed: the platform's answer could not be read, so the result is unknown. "
+        "Do not call google__drive_search again in this turn. "
+        "Tell the person what you tried to do, so they can check whether it happened."
+    )
+    assert len(text) == 245
+
+
 @pytest.mark.parametrize("failure", ["timeout", "transport", "too_large"])
 async def test_an_api_failure_may_have_completed(proxy, failure):
     proxy.responses = [(200, {"tool": "erp__create_lead", "failure": failure})]
