@@ -112,6 +112,9 @@ REFUSAL_CODES: frozenset[str] = frozenset({
     "approval_required",     # it needs an owner's or admin's approval first
     "rate_limited",          # the connection's call limit is reached
     "host_refused",          # the connection's host is not a public address
+    "connection_expired",    # the connection must be reconnected by a workspace admin
+    "file_not_found",        # no such file, or the connection cannot reach it
+    "file_not_allowed",      # the connected account may not do this to that file
     # Channel sends (``reply``, ``send_message``).
     "no_binding",            # no channel connection to send on
     "no_conversation",       # this turn is not answering a channel conversation
