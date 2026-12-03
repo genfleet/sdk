@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.32.2 — 2026-12-03
+
+- **Fixed: a built-in connector tool's result was reported as a failed call (GF-469).** A Google Workspace tool (`google__drive_search`, `google__sheets_read`...) answers with its own fields (`{"tool": ..., "files": [...]}`), not an API call's `status` / `ok` or a send's `sent`. `connector_tools()` read every such answer as unreadable, so the model was told the call "may already have completed" and the tool showed as failed. The model now reads the answer as JSON, and the call succeeds unless the answer says `"ok": false`. An answer that names its `tool` is passed whole even when it has `sent`; channel sends (`reply`, `send_message`) never name one.
 - **Fixed: a redirect never carries the agent's platform token.** Hosted state (`PlatformStateStore`) and hosted memory (`PlatformMemory`) used Python's default URL opener, which follows 301/302/303/307/308 redirects to any host and re-sends the `Authorization` header. Every SDK call to the platform now goes through one opener that refuses redirects: hosted state raises `PlatformStateError` and hosted memory `PlatformMemoryError`, each with the 3xx status and a message saying a redirect was refused. `send_message` (already not following redirects) now says so in its error, and a hand-off that gets a redirect stays `not_delivered` / `unreachable`.
 - **Changed: skill repositories are fetched with `GIT_LFS_SKIP_SMUDGE=1`,** so a repository's `.lfsconfig` cannot make the fetch download from another server. Skills are plain text and never need LFS content.
 - **Fixed: an MCP tool skipped for a `skill:` name logs that the prefix is reserved,** instead of saying a tool name can't start with `@`.
