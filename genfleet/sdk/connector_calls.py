@@ -427,18 +427,19 @@ def _answer_text(name: str, answer: Mapping[str, Any], *, asked_quote: bool) -> 
     failure = answer.get("failure")
     if isinstance(failure, str):
         return _unknown_outcome_text(name, _FAILURES.get(failure, f"the call failed ({failure})")), False
+    if isinstance(answer.get("status"), int):
+        text = json.dumps({k: answer[k] for k in _RESULT_FIELDS if k in answer}, ensure_ascii=False)
+        return text, answer.get("ok") is True
+    if isinstance(answer.get("tool"), str) and len(answer) > 1:
+        # A built-in tool's own result, `{tool, ...result}`, passed whole even when it
+        # has `sent`. A channel send (`reply`, `send_message`) never names `tool`.
+        return json.dumps(dict(answer), ensure_ascii=False), answer.get("ok") is not False
     if "sent" in answer:
         if answer.get("sent") is not True:
             return _unknown_outcome_text(name, "the platform did not confirm the send"), False
         if asked_quote and answer.get("quoted") is False:
             return "sent, without the quote: this channel cannot quote a message", True
         return "sent", True
-    if isinstance(answer.get("status"), int):
-        text = json.dumps({k: answer[k] for k in _RESULT_FIELDS if k in answer}, ensure_ascii=False)
-        return text, answer.get("ok") is True
-    if isinstance(answer.get("tool"), str) and len(answer) > 1:
-        # A built-in tool's own result (ADR-0050): `{tool, ...result}`, none of the fields above.
-        return json.dumps(dict(answer), ensure_ascii=False), answer.get("ok") is not False
     return _unknown_outcome_text(name, "the platform's answer could not be read"), False
 
 
