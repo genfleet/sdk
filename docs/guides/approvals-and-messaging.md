@@ -539,6 +539,10 @@ the call) and `retryable` (only `backend_unreachable`). The code lists are in
 | `connection_changed` | The connection's settings or key are being changed; try again shortly |
 | `agent_not_allowed` | This agent may not use the workspace's connections |
 | `host_refused` | The connection's host is not a public address |
+| `connection_expired` | The connection must be reconnected; a workspace owner or admin does that |
+| `file_not_found` | No such file, or the connection cannot reach it (a person gives it access on the connector page) |
+| `file_not_allowed` | The connected account may not do this to that file |
+| `connection_misconfigured` | A setup problem, not the file: the provider's API is not turned on, the connection was not given the access this tool needs (a workspace owner or admin enables it on the connector page), or the account's domain policy blocks the app |
 | `rate_limited` | The connection's limit of calls a minute is reached |
 | `engine_rate_limited` | Too many tool calls from this agent at once; wait a moment |
 | `turn_not_running` | The turn the call belongs to has ended |
