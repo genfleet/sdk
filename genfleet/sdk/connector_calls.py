@@ -115,6 +115,7 @@ REFUSAL_CODES: frozenset[str] = frozenset({
     "connection_expired",    # the connection must be reconnected by a workspace admin
     "file_not_found",        # no such file, or the connection cannot reach it
     "file_not_allowed",      # the connected account may not do this to that file
+    "connection_misconfigured",  # a setup problem, not the file: the provider's API is off, access was not granted, or a domain policy blocks it
     # Channel sends (``reply``, ``send_message``).
     "no_binding",            # no channel connection to send on
     "no_conversation",       # this turn is not answering a channel conversation

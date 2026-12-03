@@ -17,6 +17,7 @@
     "connection_expired",
     "file_not_found",
     "file_not_allowed",
+    "connection_misconfigured",
     "no_binding",
     "outside_window",
     "cold_send_disabled",
