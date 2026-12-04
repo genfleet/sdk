@@ -72,6 +72,35 @@ def test_it_resolves_a_tool_pushed_as_its_own_package_directory(tmp_path):
     assert resolved("hi") == "hi"
 
 
+def test_a_hyphen_in_the_slug_matches_an_underscore_in_the_module(tmp_path):
+    # A slug says `page-read`; a Python module can only say `page_read`.
+    directory = mount_tool(
+        tmp_path,
+        "@genfleet/page-read",
+        entry="genfleet_tools.page_read:page_read",
+        body="from .net import fetch\n\n\ndef page_read(url):\n    return fetch(url)\n",
+        package=True,
+    )
+    (directory / "net.py").write_text("def fetch(url):\n    return 'read ' + url\n")
+
+    resolved = MountedToolResolver(tmp_path).resolve(ToolRef(slug="@genfleet/page-read"))
+
+    assert resolved("https://example.com/") == "read https://example.com/"
+
+
+def test_a_root_package_named_for_another_tool_is_still_refused(tmp_path):
+    mount_tool(
+        tmp_path,
+        "@genfleet/page-read",
+        entry="genfleet_tools.other:run",
+        body="def run():\n    return 1\n",
+        package=True,
+    )
+
+    with pytest.raises(ToolResolutionError):
+        MountedToolResolver(tmp_path).resolve(ToolRef(slug="@genfleet/page-read"))
+
+
 def test_a_tool_that_really_ships_the_full_package_path_resolves_to_itself(tmp_path):
     # Longest-suffix-first is what keeps this a widening rather than a change
     # of meaning: an artifact containing `genfleet_tools/echo.py` must not be
