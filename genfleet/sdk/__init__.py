@@ -99,7 +99,9 @@ from .state import EffectState, RunState, StateError, StateQuotaExceeded, StateT
 from .state_store import LocalStateStore, StateStore, state_for
 from .storage_limit import StorageLimitExceeded
 from .tool import ToolWrapper, tool
+from .tool_cache import ToolCache
 from .tool_context import ToolContext, ToolSecretError, tool_env_namespace
+from .tool_turn import ToolLinks, normalise_link
 from .tools_loader import (
     LocalToolResolver,
     ToolResolutionError,
@@ -205,8 +207,11 @@ __all__ = [
     "ToolResolutionError",
     "ToolWrapper",
     "tool",
+    "ToolCache",
     "ToolContext",
+    "ToolLinks",
     "ToolSecretError",
+    "normalise_link",
     "tool_env_namespace",
     # Channels
     "send_message",

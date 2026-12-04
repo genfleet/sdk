@@ -767,6 +767,19 @@ async def test_an_approved_call_runs_once_before_the_model(key):
     assert outputs[-1].metadata == {APPROVED_CALL_RESULT_KEY: "ran"}
 
 
+@tool(sensitive=True)
+def paid_refund(order: str = "", amount: int = 0) -> dict:
+    return {"done": True, "usage": {"credits": 2, "units": {"refunds": 1}}}
+
+
+@pytest.mark.asyncio
+async def test_an_approved_call_reports_its_usage(key):
+    outputs = await _run(_agent(_Model(_DONE), tools=[paid_refund]), _approved_meta(tool="paid_refund"))
+    results = _events(outputs, "tool_result")
+    assert results[0]["ok"] is True
+    assert results[0]["usage"] == {"credits": 2, "units": {"refunds": 1}}
+
+
 @pytest.mark.asyncio
 async def test_the_same_signed_call_redelivered_does_nothing(key):
     meta = _approved_meta()

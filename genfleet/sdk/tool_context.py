@@ -31,6 +31,11 @@ Where the values come from:
 This module only reads the environment. It never calls a registry or a
 secrets service, and holds no credential of its own.
 
+A context also carries two things from the call it was made for:
+
+* ``ctx.links`` — the links the tool may fetch on this turn (`tool_turn`);
+* ``ctx.cache`` — a cache for the tool's results (`tool_cache`).
+
 **What this is not.** A tool loaded with `load_tools()` runs in the agent's own
 process, so these variables are readable by the agent's code and by every
 other tool in that process. The namespace keeps tools from colliding; it is
@@ -47,6 +52,8 @@ from types import MappingProxyType
 from typing import Any
 
 from .caller import _LEGACY_HOSTED_ENV, HOSTED_ENV
+from .tool_cache import ToolCache
+from .tool_turn import ToolLinks, current_tool_turn
 
 #: Every tool namespace starts with this.
 TOOL_ENV_PREFIX = "GENFLEET_TOOL_"
@@ -105,6 +112,25 @@ class ToolContext:
         self.slug = slug
         self._env = os.environ if env is None else env
         self._namespace = tool_env_namespace(slug) if slug else None
+        # Taken now, while the call is running: the tool may use the context
+        # from a worker thread, which does not see the turn.
+        self._links = ToolLinks(current_tool_turn())
+        self._cache: ToolCache | None = None
+
+    @property
+    def links(self) -> ToolLinks:
+        """The links this tool may fetch on this turn, and a way to add to them.
+
+        A context built outside a running tool call allows none.
+        """
+        return self._links
+
+    @property
+    def cache(self) -> ToolCache:
+        """This tool's cache: the workspace's on the platform, off elsewhere."""
+        if self._cache is None:
+            self._cache = ToolCache(self.slug, self._env)
+        return self._cache
 
     @property
     def on_platform(self) -> bool:
