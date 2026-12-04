@@ -211,6 +211,7 @@ __all__ = [
     "ToolContext",
     "ToolLinks",
     "ToolSecretError",
+    "normalise_link",
     "tool_env_namespace",
     # Channels
     "send_message",

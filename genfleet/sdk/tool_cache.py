@@ -74,7 +74,7 @@ class ToolCache:
             return False
         try:
             encoded = json.dumps(value, allow_nan=False)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
             return False
         if len(encoded.encode()) > MAX_CACHE_VALUE_BYTES:
             return False
@@ -83,20 +83,23 @@ class ToolCache:
         return bool(answer) and answer.get("stored") is True
 
     def _call(self, op: str, body: dict[str, Any]) -> dict[str, Any] | None:
-        request = urllib.request.Request(
-            f"{self._base}/{op}",
-            data=json.dumps(body, allow_nan=False).encode(),
-            method="POST",
-            headers={"content-type": "application/json", "authorization": f"Bearer {self._token}"},
-        )
         try:
+            request = urllib.request.Request(
+                f"{self._base}/{op}",
+                data=json.dumps(body, allow_nan=False).encode(),
+                method="POST",
+                headers={"content-type": "application/json", "authorization": f"Bearer {self._token}"},
+            )
             with OPENER.open(request, timeout=_TIMEOUT_S) as response:
                 data = json.loads(response.read())
         except urllib.error.HTTPError as exc:
             # The status only: a body may repeat the request.
             log.debug("tool cache %s refused (%s)", op, exc.code)
             return None
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        except Exception as exc:  # noqa: BLE001
+            # Everything: a cache must never fail the tool that uses it. A bad
+            # URL, a broken answer (`http.client` errors are not `OSError`),
+            # a short body, a timeout.
             log.debug("tool cache %s failed (%s)", op, type(exc).__name__)
             return None
         return data if isinstance(data, dict) else None

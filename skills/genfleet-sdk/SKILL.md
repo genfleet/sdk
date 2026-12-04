@@ -171,9 +171,9 @@ async def call(self, tool_call):
 
 ### ToolContext: links, cache and usage (0.33)
 
-- **`ctx.links`**: a tool that fetches a URL the model chose checks `ctx.links.allows(url)` and refuses anything else (return `"link_not_allowed: ..."`). Allowed links are the ones in the person's own message this turn, plus the ones a tool added this turn with `ctx.links.add(urls)` (a search tool's results; never links found in a page's text). The path and query must match exactly. A turn from another agent starts with none, and outside a running tool call none are allowed.
+- **`ctx.links`**: a tool that fetches a URL the model chose calls `ctx.links.allowed(url)`, fetches the normalised link it returns, and refuses when it returns `None` (return `"link_not_allowed: ..."`). Allowed links are the ones in the person's own message this turn, plus the ones a tool added this turn with `ctx.links.add(urls)` (a search tool's results; never links found in a page's text). The path and query must match exactly. A turn from another agent starts with none, and outside a running tool call none are allowed.
 - **`ctx.cache`**: `await ctx.cache.get(key)` / `await ctx.cache.put(key, value, ttl_seconds)`. Shared by the workspace's agents on the platform, off locally, never raises. `put` returns whether the value was stored. JSON values up to 256 KB.
-- **`usage`**: return a mapping with `"usage": {"credits": 0.1, "units": {"pages": 1}}` to report what a call cost. It goes on the call's `tool_result` event and the model reads the mapping as JSON.
+- **`usage`**: return a dict with `"usage": {"credits": 0.1, "units": {"pages": 1}}` (`credits` required, no other keys) to report what a call cost. It goes on the call's `tool_result` event and the model reads the dict as JSON.
 
 ### Sending messages: `send_message`
 

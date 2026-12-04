@@ -39,6 +39,11 @@ def test_a_link_has_one_form(url, expected):
         "", "example.com", "ftp://example.com/", "file:///etc/passwd", "javascript:alert(1)",
         "https://", "https://user@example.com/", "https://user:pw@example.com/",
         "https://example.com:port/", "https://example.com/" + "a" * 2048, None, 7,
+        # Read differently by different parsers.
+        "https://a.exa\tmple/pa\tth", "https://example.com/a\nb", "https://example.com/a b",
+        "https://example.com\\@evil.example/", "https://example.com/\x00", "https://example.com/\u200e",
+        # Names the IDNA codec folds into another site's name.
+        "https://faß.de/preise", "https://στος.gr/",
     ],
 )
 def test_what_is_not_a_web_link(url):
@@ -71,6 +76,24 @@ def test_an_allowed_link_does_not_allow_another_path_or_query():
     assert not links.allows("https://example.com.evil.example/")
 
 
+def test_allowed_returns_the_link_to_fetch():
+    turn = ToolTurn()
+    turn.add_links(["https://example.com/a?b=1"])
+    links = ToolLinks(turn)
+    assert links.allowed("HTTPS://Example.com:443/a?b=1#x") == "https://example.com/a?b=1"
+    assert links.allowed("https://example.com/a?b=2") is None
+    assert links.allowed("https://fass.de/") is None
+
+
+def test_a_folded_name_is_not_the_site_the_person_named():
+    turn = ToolTurn()
+    turn.add_links(["https://fass.de/preise", "https://στοσ.gr/"])
+    links = ToolLinks(turn)
+    assert not links.allows("https://faß.de/preise")
+    assert not links.allows("https://στος.gr/")
+    assert links.allows("https://στοσ.gr/")
+
+
 def test_outside_a_turn_nothing_is_allowed():
     links = ToolLinks(None)
     links.add(["https://example.com/"])
@@ -89,7 +112,9 @@ def test_a_turn_keeps_a_bounded_number_of_links():
     [
         ({"credits": 0.1, "units": {"pages": 1}}, {"credits": 0.1, "units": {"pages": 1}}),
         ({"credits": 0}, {"credits": 0, "units": {}}),
-        ({"units": {"pages": 2}}, {"credits": 0, "units": {"pages": 2}}),
+        ({"units": {"pages": 2}}, None),                       # credits is required
+        ({"prompt_tokens": 12}, None),                         # another meaning of "usage"
+        ({"credits": 1, "prompt_tokens": 12}, None),
         ({"credits": -1}, None),
         ({"credits": float("nan")}, None),
         ({"credits": float("inf")}, None),
@@ -162,10 +187,64 @@ async def test_a_link_a_tool_returned_this_turn_is_allowed_and_usage_belongs_to_
     assert events[1]["usage"]["units"] == {"pages": 1}
 
 
-async def test_links_do_not_carry_to_the_next_turn():
-    await _run([_call("search", query="x")], "find it")
-    events = await _run([_call("read", url="https://found.example/result")], "read it")
-    assert events[0]["output"].startswith("link_not_allowed")
+async def _results(agent, message, metadata=None):
+    return [
+        event
+        async for chunk in agent.run(AgentInput(message=message, metadata=metadata or {}))
+        if (event := (chunk.metadata or {}).get(TOOL_EVENT_KEY)) and event["type"] == "tool_result"
+    ]
+
+
+async def test_links_do_not_carry_to_the_next_turn_of_the_same_agent():
+    client = ScriptedModelClient([
+        _call("search", query="x"), "done",
+        _call("read", url="https://found.example/result"), _call("read", url="https://example.com/a"), "done",
+    ])
+    agent = Agent(role="r", model={"model": "test"}, model_client=client, tools=[read, search])
+    await _results(agent, "find it, then https://example.com/a")
+    events = await _results(agent, "read it")
+    assert [e["output"].split(":")[0] for e in events] == ["link_not_allowed", "link_not_allowed"]
+
+
+async def test_usage_does_not_carry_to_the_next_call():
+    events = await _run(
+        [_call("read", url="https://example.com/a"), _call("read", url="https://example.com/nope"),
+         _call("search", query="x")],
+        "Read https://example.com/a",
+    )
+    assert "usage" in events[0] and "usage" not in events[1] and "usage" not in events[2]
+
+
+async def test_two_turns_running_at_once_keep_their_own_links():
+    import asyncio
+
+    gate = asyncio.Event()
+
+    @tool
+    async def slow_read(url: str, ctx: ToolContext) -> str:
+        """Read, slowly."""
+        await gate.wait()
+        return "read" if ctx.links.allows(url) else "link_not_allowed: no"
+
+    def agent_for():
+        client = ScriptedModelClient([_call("slow_read", url="https://one.example/"), "done"])
+        return Agent(role="r", model={"model": "test"}, model_client=client, tools=[slow_read])
+
+    first = asyncio.create_task(_results(agent_for(), "see https://one.example/"))
+    second = asyncio.create_task(_results(agent_for(), "see https://two.example/"))
+    await asyncio.sleep(0.05)
+    gate.set()
+    assert (await first)[0]["output"] == "read"
+    assert (await second)[0]["output"].startswith("link_not_allowed")
+
+
+async def test_a_dict_whose_usage_means_something_else_is_unchanged():
+    @tool
+    def tokens() -> dict:
+        """Tokens."""
+        return {"answer": "hi", "usage": {"prompt_tokens": 12}}
+
+    assert await tokens() == "{'answer': 'hi', 'usage': {'prompt_tokens': 12}}"
 
 
 async def test_another_agents_message_allows_no_links():
@@ -189,7 +268,7 @@ async def test_a_result_with_unusable_usage_is_still_returned():
         e for c in [c async for c in agent.run(AgentInput(message="go"))]
         if (e := (c.metadata or {}).get(TOOL_EVENT_KEY)) and e["type"] == "tool_result"
     ]
-    assert json.loads(events[0]["output"])["ok"] == 1 and "usage" not in events[0]
+    assert "'ok': 1" in events[0]["output"] and "usage" not in events[0]
 
 
 async def test_a_result_without_usage_is_unchanged():

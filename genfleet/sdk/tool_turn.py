@@ -10,7 +10,8 @@ links the model did not invent:
 * the links a tool returned earlier in the same turn and added with
   ``ctx.links.add(...)`` (a search tool's results).
 
-A fetching tool asks ``ctx.links.allows(url)`` and refuses anything else.
+A fetching tool asks ``ctx.links.allowed(url)``, fetches the link it returns,
+and refuses when it returns None.
 Outside a turn there are no allowed links, so everything is refused.
 
 A link is compared after `normalise_link`: the scheme and host are lowercased,
@@ -60,7 +61,7 @@ _DEFAULT_PORTS = {"http": 80, "https": 443}
 # close markup around it.
 _LINK = re.compile(r"https?://[^\s<>\"'`\]\[{}|\\^]+", re.IGNORECASE)
 # Punctuation that ends a sentence, not a link (Latin and Arabic).
-_TRAILING = ".,;:!?)،؛؟»”’*"
+_TRAILING = ".,;:!?)،؛؟。»”’*"
 
 # Kept as they are when percent-encoding: every character a URL path or query
 # may hold unescaped, and ``%`` so an existing escape is not escaped twice.
@@ -72,12 +73,18 @@ def normalise_link(url: Any) -> str | None:
     """``url`` in the one form links are compared in, or None if it is not a web link.
 
     Refused (None): anything but ``http`` / ``https``, no host, a user or
-    password in the URL, a port that is not a number, or over 2048 characters.
+    password in the URL, a port that is not a number, over 2048 characters,
+    whitespace, a control character or a backslash inside it, or an
+    international host name that has more than one spelling.
     """
     if not isinstance(url, str):
         return None
     text = url.strip()
     if not text or len(text) > _MAX_LINK_CHARS:
+        return None
+    # A URL parser drops tabs and newlines and a browser reads a backslash as
+    # a slash, so two programs could read such a link as two different ones.
+    if "\\" in text or any(char.isspace() or not char.isprintable() for char in text):
         return None
     try:
         parts = urlsplit(text)
@@ -90,11 +97,18 @@ def normalise_link(url: Any) -> str | None:
     if parts.username is not None or parts.password is not None:
         return None
     host = parts.hostname.lower().rstrip(".")
-    try:
-        # One spelling for an international name (Arabic domains).
-        host = host.encode("idna").decode("ascii") if not host.isascii() else host
-    except UnicodeError:
-        return None
+    if not host.isascii():
+        # One spelling for an international name (Arabic domains). The codec
+        # folds some letters into others (German sharp s to "ss", Greek final
+        # sigma to sigma), which would make two different sites one link, so a
+        # name that does not come back unchanged is refused.
+        try:
+            encoded = host.encode("idna").decode("ascii")
+            if encoded.encode("ascii").decode("idna") != host:
+                return None
+        except UnicodeError:
+            return None
+        host = encoded
     if not host:
         return None
     if ":" in host:
@@ -138,14 +152,16 @@ def _without_trailing(link: str) -> str:
 def usage_of(value: Any) -> dict[str, Any] | None:
     """A tool's reported usage in its checked form, or None if it reported none.
 
-    The form is ``{"credits": number, "units": {name: number}}``. ``credits``
-    is zero or more and finite; ``units`` (optional) has at most
+    The form is ``{"credits": number, "units": {name: number}}`` and no other
+    key, so a mapping that means something else by "usage" (token counts) is
+    not read as a cost. ``credits`` is required, zero or more and finite;
+    ``units`` (optional) has at most
     `MAX_USAGE_UNITS` entries with short names and numbers of zero or more.
     Anything else is not usage and is dropped whole.
     """
-    if not isinstance(value, Mapping):
+    if not isinstance(value, Mapping) or "credits" not in value or not set(value) <= {"credits", "units"}:
         return None
-    credits = value.get("credits", 0)
+    credits = value["credits"]
     if not _is_amount(credits):
         return None
     units = value.get("units") or {}
@@ -196,10 +212,20 @@ class ToolLinks:
     def __init__(self, turn: ToolTurn | None) -> None:
         self._turn = turn
 
+    def allowed(self, url: Any) -> str | None:
+        """``url`` in its normalised form if this turn allows it, else None.
+
+        Fetch the link this returns, not the string the model wrote: then the
+        link that was checked and the link that is opened are the same one.
+        """
+        link = normalise_link(url)
+        if link is None or self._turn is None or link not in self._turn.links:
+            return None
+        return link
+
     def allows(self, url: Any) -> bool:
         """Whether ``url`` came from the person or from a tool on this turn."""
-        link = normalise_link(url)
-        return bool(link) and self._turn is not None and link in self._turn.links
+        return self.allowed(url) is not None
 
     def add(self, urls: Iterable[Any]) -> None:
         """Allow links this tool is returning (a search tool's results).

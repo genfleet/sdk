@@ -234,16 +234,17 @@ class ToolWrapper:
 def _reported(result: Any) -> str:
     """The tool's result as the model reads it, after noting any usage.
 
-    A tool reports what a call cost by returning a mapping with a ``usage``
-    key (`tool_turn.usage_of`). The usage goes to the running turn, which puts
-    it on the ``tool_result`` event, and the model reads the whole mapping as
-    JSON. Any other result is its ``str()``, as before.
+    A tool reports what a call cost by returning a dict with a ``usage`` key
+    in the form `tool_turn.usage_of` accepts. The usage goes to the running
+    turn, which puts it on the ``tool_result`` event, and the model reads the
+    whole dict as JSON. Any other result, a dict whose ``usage`` is something
+    else included, is its ``str()``, as before.
     """
-    if not isinstance(result, dict) or "usage" not in result:
+    usage = usage_of(result.get("usage")) if isinstance(result, dict) else None
+    if usage is None:
         return str(result)
-    usage = usage_of(result["usage"])
     turn = current_tool_turn()
-    if usage is not None and turn is not None:
+    if turn is not None:
         turn.usage = usage
     try:
         return json.dumps(result, ensure_ascii=False)

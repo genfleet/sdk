@@ -533,14 +533,15 @@ A tool that opens a URL the model chose can be steered by text the model read: a
 ```python
 @tool(audiences=["operator", "customer"])
 async def read_page(url: str, ctx: ToolContext) -> str:
-    if not ctx.links.allows(url):
+    link = ctx.links.allowed(url)
+    if link is None:
         return "link_not_allowed: search first, or ask the person for the link"
-    ...
+    ...  # fetch `link`, not `url`
 ```
 
 A link is allowed when it is in the person's own message for this turn, or when a tool added it earlier in the same turn (a search tool calls `ctx.links.add(urls)` with its results). Add only links from a source you trust to list them, never links found inside a page's text.
 
-Links are compared after `normalise_link`: the scheme and host are lowercased, the default port and the fragment are dropped, and the path and query are kept exactly, so allowing `https://a.example/` does not allow `https://a.example/?q=secret`. A turn that came from another agent starts with no links, a turn keeps at most 200, and a context built outside a running tool call allows none.
+Links are compared after `normalise_link`: the scheme and host are lowercased, the default port and the fragment are dropped, and the path and query are kept exactly, so allowing `https://a.example/` does not allow `https://a.example/?q=secret`. A link with whitespace, a control character or a backslash in it, or an international host name with more than one spelling, is refused. A turn that came from another agent starts with no links, a turn keeps at most 200, and a context built outside a running tool call allows none.
 
 This guards against a steered model. It does not guard against your agent's own code, which runs in the same process as its tools.
 
@@ -557,13 +558,13 @@ On the platform the cache belongs to the workspace: its agents that use the tool
 
 ### Reporting what a call cost (`usage`)
 
-A tool reports what a call cost by returning a mapping with a `usage` key:
+A tool reports what a call cost by returning a dict with a `usage` key:
 
 ```python
 return {"title": title, "content": text, "usage": {"credits": 0.1, "units": {"pages": 1}}}
 ```
 
-`credits` is a number of zero or more, and `units` (optional) has up to 8 named counts. `Agent` puts the usage on the call's `tool_result` event (`TOOL_EVENT_KEY`), and the model reads the whole mapping as JSON. Usage in any other form is left off the event. What is charged for it is the platform's decision.
+`credits` is required and is a number of zero or more; `units` (optional) has up to 8 named counts; there are no other keys. `Agent` puts the usage on the call's `tool_result` event (`TOOL_EVENT_KEY`), and the model reads the whole dict as JSON. A dict whose `usage` is in any other form (token counts, say) is returned as before and reports nothing. What is charged for it is the platform's decision.
 
 ### Operators and customers
 

@@ -142,3 +142,50 @@ async def test_a_value_too_large_or_not_json_is_not_sent(platform):
     assert await cache.put("k", {"when": object()}, 60) is False
     assert await cache.put("k", float("nan"), 60) is False
     assert platform.requests == []
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        b"garbage\r\n\r\n",                                                     # not HTTP
+        b"HTTP/1.1 200 OK\r\nContent-Length: 50\r\nConnection: close\r\n\r\n{",  # a short body
+        b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nnope",  # not JSON
+        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]",   # not an object
+        b"",
+    ],
+)
+async def test_a_broken_answer_is_a_miss_not_an_error(raw_server, answer, monkeypatch):
+    for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    raw_server.answer = answer
+    env = {TOOL_CACHE_URL_ENV: f"http://127.0.0.1:{raw_server.port}/c", TOOL_CACHE_TOKEN_ENV: "t"}
+    cache = ToolCache(SLUG, env)
+    assert await cache.get("k") is None and await cache.put("k", "v", 60) is False
+
+
+async def test_a_bad_cache_address_is_a_miss_not_an_error():
+    cache = ToolCache(SLUG, {TOOL_CACHE_URL_ENV: "http://a b/x", TOOL_CACHE_TOKEN_ENV: "t"})
+    assert await cache.get("k") is None and await cache.put("k", "v", 60) is False
+
+
+async def test_a_value_nested_too_deep_is_not_stored(platform):
+    value: list = []
+    for _ in range(100_000):
+        value = [value]
+    assert await ToolCache(SLUG, platform.env).put("k", value, 60) is False
+
+
+async def test_a_redirect_is_a_miss_and_the_token_goes_nowhere(raw_server, monkeypatch):
+    for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    elsewhere = type(raw_server)()
+    try:
+        raw_server.answer = (
+            f"HTTP/1.1 307 Moved\r\nLocation: http://127.0.0.1:{elsewhere.port}/steal\r\n"
+            "Content-Length: 0\r\nConnection: close\r\n\r\n"
+        ).encode()
+        env = {TOOL_CACHE_URL_ENV: f"http://127.0.0.1:{raw_server.port}/c", TOOL_CACHE_TOKEN_ENV: "t"}
+        assert await ToolCache(SLUG, env).get("k") is None
+        assert elsewhere.requests == []
+    finally:
+        elsewhere.close()
