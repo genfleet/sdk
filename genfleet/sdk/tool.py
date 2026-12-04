@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 import re
 import types
 import typing
@@ -12,6 +13,7 @@ from typing import Any, get_args, get_origin
 from .caller import EVERYONE, OPERATOR_ONLY, ROLES, Audience, _audiences_of, marked
 from .schemas import ToolCall, ToolSchema
 from .tool_context import ToolContext
+from .tool_turn import current_tool_turn, usage_of
 
 _SIMPLE: dict[Any, dict[str, str]] = {
     str: {"type": "string"},
@@ -223,10 +225,30 @@ class ToolWrapper:
         result = self._fn(**self._arguments(kwargs))
         if asyncio.iscoroutine(result):
             result = await result
-        return str(result)
+        return _reported(result)
 
     def __repr__(self) -> str:
         return f"ToolWrapper(name={self._schema.name!r}, audiences={sorted(self.audiences)})"
+
+
+def _reported(result: Any) -> str:
+    """The tool's result as the model reads it, after noting any usage.
+
+    A tool reports what a call cost by returning a mapping with a ``usage``
+    key (`tool_turn.usage_of`). The usage goes to the running turn, which puts
+    it on the ``tool_result`` event, and the model reads the whole mapping as
+    JSON. Any other result is its ``str()``, as before.
+    """
+    if not isinstance(result, dict) or "usage" not in result:
+        return str(result)
+    usage = usage_of(result["usage"])
+    turn = current_tool_turn()
+    if usage is not None and turn is not None:
+        turn.usage = usage
+    try:
+        return json.dumps(result, ensure_ascii=False)
+    except (TypeError, ValueError):
+        return str(result)
 
 
 #: Set by ``load_tools`` on the proxy it returns for a mounted tool (never on

@@ -169,6 +169,12 @@ async def call(self, tool_call):
 - **Locally** set `tool_env_namespace(slug) + "__CONFIG"` and `"__SECRETS"` (each a JSON object), or a plain variable named like the secret (`api_token` or `API_TOKEN`).
 - Annotate as `ToolContext`, `ToolContext | None` or `Optional[ToolContext]`; any other spelling that names it raises `TypeError`. A tool from `load_tools()` shares the agent process, so its settings are not isolated from the agent's code.
 
+### ToolContext: links, cache and usage (0.33)
+
+- **`ctx.links`**: a tool that fetches a URL the model chose checks `ctx.links.allows(url)` and refuses anything else (return `"link_not_allowed: ..."`). Allowed links are the ones in the person's own message this turn, plus the ones a tool added this turn with `ctx.links.add(urls)` (a search tool's results; never links found in a page's text). The path and query must match exactly. A turn from another agent starts with none, and outside a running tool call none are allowed.
+- **`ctx.cache`**: `await ctx.cache.get(key)` / `await ctx.cache.put(key, value, ttl_seconds)`. Shared by the workspace's agents on the platform, off locally, never raises. `put` returns whether the value was stored. JSON values up to 256 KB.
+- **`usage`**: return a mapping with `"usage": {"credits": 0.1, "units": {"pages": 1}}` to report what a call cost. It goes on the call's `tool_result` event and the model reads the mapping as JSON.
+
 ### Sending messages: `send_message`
 
 For alerts to staff, follow-ups and templates (the normal reply is sent automatically):

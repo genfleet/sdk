@@ -66,6 +66,8 @@ from .files import FileAccessError, FileResolver, read_part
 from .parts import ImagePart, UnsupportedInput, looks_like, media_of, mime_patterns
 from .parts import accepts as _accepts
 from .connector_calls import ConnectorTool
+from .tool_turn import ToolTurn, links_in
+from .tool_turn import _current as _tool_turn_var
 from ._text_calls import could_be_tool_call_text, tool_calls_in_text
 from .protocol import ToolProtocol
 from .tool import ToolWrapper, wrap_tool
@@ -273,6 +275,12 @@ def _tool_call_to_dict(tc: ToolCall) -> dict:
     if tc.thought_signature:
         d["thought_signature"] = tc.thought_signature
     return d
+
+
+def _usage_field(tool_turn: ToolTurn) -> dict[str, Any]:
+    """``{"usage": ...}`` for a ``tool_result`` event when the call reported any."""
+    usage = tool_turn.take_usage()
+    return {"usage": usage} if usage is not None else {}
 
 
 def _tool_event(payload: dict[str, Any]) -> AgentOutput:
@@ -529,6 +537,11 @@ class Agent:
             # approved call (signed by the engine) runs first, exactly once.
             sensitive = self._sensitive_tools(_sensitive_flags_of(input.metadata))
             peer_turn = _is_peer_turn(input.metadata)
+            # The links a fetching tool may open on this turn: the person's
+            # own. Another agent's message is model-written, so it adds none.
+            tool_turn = ToolTurn()
+            if not peer_turn:
+                tool_turn.add_links(links_in(input.message))
             requests: list[dict[str, Any]] = []
             new_messages: list[dict] = []
             approved_result: ApprovedCallResult | None = None
@@ -549,12 +562,12 @@ class Agent:
                     # Only the tool's own exception is contained: one from the
                     # audit sink after the tool ran must not report "failed".
                     result, ok = await self._audited_dispatch(
-                        tc, offered, input, invocation_id, session_id, contain_tool_errors=True
+                        tc, offered, input, invocation_id, session_id, contain_tool_errors=True, tool_turn=tool_turn
                     )
                     approved_result = "ran" if ok else "failed"
                     new_messages.append({"role": "assistant", "content": "", "tool_calls": [_tool_call_to_dict(tc)]})
                     new_messages.append({"role": "tool", "tool_call_id": tc.id, "content": result})
-                    yield _tool_event({"type": "tool_result", "id": tc.id, "name": tc.name, "ok": ok, "output": self._public_tool_result(tc.name, result, ok)})
+                    yield _tool_event({"type": "tool_result", "id": tc.id, "name": tc.name, "ok": ok, "output": self._public_tool_result(tc.name, result, ok), **_usage_field(tool_turn)})
                     messages[0]["content"] += "\n\n" + _approved_call_note(name, ok)
 
             # Agentic loop
@@ -705,7 +718,7 @@ class Agent:
                             requests.append({"tool": self._key_of(tc.name), "arguments": tc.arguments})
                             result, ok, status = _PENDING_RESULT, False, "pending"
                     else:
-                        result, ok = await self._audited_dispatch(tc, offered, input, invocation_id, session_id, allowed_skills=set(allowed_skills))
+                        result, ok = await self._audited_dispatch(tc, offered, input, invocation_id, session_id, allowed_skills=set(allowed_skills), tool_turn=tool_turn)
 
                     new_messages.append({
                         "role": "tool",
@@ -719,6 +732,7 @@ class Agent:
                         "ok": ok,
                         "output": self._public_tool_result(tc.name, result, ok),
                         **({"status": status} if status else {}),
+                        **_usage_field(tool_turn),
                     })
 
         except Exception as exc:
@@ -955,6 +969,7 @@ class Agent:
         *,
         contain_tool_errors: bool = False,
         allowed_skills: set[str] | None = None,
+        tool_turn: ToolTurn | None = None,
     ) -> tuple[str, bool]:
         """One tool call, inside the turn, with its ``tool.call`` / ``tool.result`` audit events.
 
@@ -970,6 +985,8 @@ class Agent:
                 data={"tool_name": tc.name, "arguments": auditor.truncate(str(tc.arguments))},
             )
         tool_start = time.monotonic()
+        # The call's links and usage (`tool_turn`), visible only while it runs.
+        scope = _tool_turn_var.set(tool_turn)
         try:
             result, ok = await _turn.call_within(input.metadata, self._dispatch_tool(tc, offered, allowed_skills))
         except Exception as exc:
@@ -977,6 +994,8 @@ class Agent:
                 raise
             log.exception("tool %s failed", tc.name)
             result, ok = f"Error: the approved action failed ({type(exc).__name__}).", False
+        finally:
+            _tool_turn_var.reset(scope)
         if auditor:
             await auditor.emit(
                 "tool.result",
