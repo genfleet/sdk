@@ -189,3 +189,9 @@ async def test_a_redirect_is_a_miss_and_the_token_goes_nowhere(raw_server, monke
         assert elsewhere.requests == []
     finally:
         elsewhere.close()
+
+
+async def test_a_key_that_is_half_a_character_is_still_a_key(platform):
+    cache = ToolCache(SLUG, platform.env)
+    assert await cache.put("\ud800", "v", 60) is True
+    assert await cache.get("\ud800") == "v"

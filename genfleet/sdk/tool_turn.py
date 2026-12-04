@@ -59,7 +59,9 @@ _DEFAULT_PORTS = {"http": 80, "https": 443}
 
 # A link in running text ends at whitespace, a quote or a bracket that would
 # close markup around it.
-_LINK = re.compile(r"https?://[^\s<>\"'`\]\[{}|\\^]+", re.IGNORECASE)
+# It also ends at a direction mark: Arabic keyboards and chat apps put one
+# next to Latin text, and it is not part of the address.
+_LINK = re.compile(r"https?://[^\s<>\"'`\]\[{}|\\^\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069]+", re.IGNORECASE)
 # Punctuation that ends a sentence, not a link (Latin and Arabic).
 _TRAILING = ".,;:!?)،؛؟。»”’*"
 

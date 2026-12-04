@@ -109,4 +109,6 @@ class ToolCache:
 
 
 def _hashed(key: str) -> str:
-    return hashlib.sha256(str(key).encode()).hexdigest()
+    # "surrogatepass": a key a model wrote can hold half of a character pair,
+    # which plain UTF-8 refuses to encode.
+    return hashlib.sha256(str(key).encode("utf-8", "surrogatepass")).hexdigest()

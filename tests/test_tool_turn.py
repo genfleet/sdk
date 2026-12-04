@@ -226,12 +226,13 @@ async def test_two_turns_running_at_once_keep_their_own_links():
         await gate.wait()
         return "read" if ctx.links.allows(url) else "link_not_allowed: no"
 
-    def agent_for():
-        client = ScriptedModelClient([_call("slow_read", url="https://one.example/"), "done"])
-        return Agent(role="r", model={"model": "test"}, model_client=client, tools=[slow_read])
+    # One agent for both turns: its turns must not share their links.
+    read_one = _call("slow_read", url="https://one.example/")
+    client = ScriptedModelClient([read_one, read_one, "done", "done"])
+    agent = Agent(role="r", model={"model": "test"}, model_client=client, tools=[slow_read])
 
-    first = asyncio.create_task(_results(agent_for(), "see https://one.example/"))
-    second = asyncio.create_task(_results(agent_for(), "see https://two.example/"))
+    first = asyncio.create_task(_results(agent, "see https://one.example/"))
+    second = asyncio.create_task(_results(agent, "see https://two.example/"))
     await asyncio.sleep(0.05)
     gate.set()
     assert (await first)[0]["output"] == "read"
@@ -278,3 +279,8 @@ async def test_a_result_without_usage_is_unchanged():
         return {"a": 1}
 
     assert await plain() == "{'a': 1}"
+
+
+def test_a_direction_mark_after_a_link_is_not_part_of_it():
+    assert links_in("شوف https://example.com/a\u200f من فضلك") == {"https://example.com/a"}
+    assert links_in("\u202bhttps://example.com/b\u202c") == {"https://example.com/b"}
