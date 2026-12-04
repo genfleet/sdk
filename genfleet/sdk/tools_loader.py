@@ -272,9 +272,11 @@ def _import_from_directory(slug: str, directory: Path, entry: str) -> ModuleType
     # which is the common case — `gf tools push` archives the tool's own
     # directory, so `genfleet_tools/echo/__init__.py` arrives as `__init__.py`
     # at the root. Guarded on the directory name matching the last segment so
-    # this cannot quietly answer for a differently-named tool.
+    # this cannot quietly answer for a differently-named tool. The directory
+    # is named after the slug, which may have hyphens where a module name has
+    # underscores (`@genfleet/page-read`, entry `genfleet_tools.page_read`).
     root_init = directory / "__init__.py"
-    if directory.name == parts[-1] and root_init.is_file():
+    if directory.name.replace("-", "_") == parts[-1] and root_init.is_file():
         return _load_module(slug, root_init, directory)
     tried.append("__init__.py")
 
