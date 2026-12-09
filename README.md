@@ -501,8 +501,8 @@ Token usage (input/output/total tokens) is tracked automatically for OpenAI, Ant
 | `@tool` | Decorator | Function → `ToolWrapper` with auto-generated schema |
 | `ToolContext` | Class | A tool's own config and secrets, injected by annotation, with the turn's allowed links (`ctx.links`) and the tool's cache (`ctx.cache`) |
 | `ToolLinks` / `normalise_link` | Class / Function | The links a tool may fetch on this turn; the form links are compared in |
-| `genfleet.sdk.knowledge` | Module | Read the workspace's company knowledge by path: `list`, `exists`, `read_text`, `read_bytes` |
 | `ToolCache` | Class | A tool's cache: `get(key)` / `put(key, value, ttl_seconds)` |
+| `genfleet.sdk.knowledge` | Module | Read the workspace's company knowledge by path: `list`, `exists`, `read_text`, `read_bytes` |
 
 ## @tool decorator
 

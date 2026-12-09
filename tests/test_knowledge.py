@@ -332,8 +332,79 @@ def test_paths_are_case_sensitive_in_what_they_return(mounted):
 
 def test_list_is_a_documented_function_with_readable_hints():
     assert knowledge.list.__name__ == "list"
-    assert "list" in knowledge.__all__
+    # Left out of ``__all__`` so a star import keeps the importer's builtin.
+    assert "list" not in knowledge.__all__
+    assert {"exists", "read_text", "read_bytes"} <= set(knowledge.__all__)
+    assert all(hasattr(knowledge, name) for name in knowledge.__all__)
     hints = typing.get_type_hints(knowledge.list)
     assert hints["return"] == list[str]
     for name in ("exists", "read_text", "read_bytes"):
         typing.get_type_hints(getattr(knowledge, name))
+
+
+# -- unreadable, odd files, and what an error carries ----------------------
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0,
+    reason="needs POSIX permissions and a non-root user",
+)
+def test_an_unreadable_folder_is_an_error_not_a_miss(mounted):
+    locked = mounted / "prices"
+    locked.chmod(0o000)
+    try:
+        for call in (knowledge.exists, knowledge.read_text, knowledge.read_bytes):
+            with pytest.raises(KnowledgeError, match="can't be read") as err:
+                call("prices/2026.csv")
+            assert not isinstance(err.value, KnowledgeNotFound)
+        with pytest.raises(KnowledgeError, match="can't be read"):
+            knowledge.list()
+        with pytest.raises(KnowledgeError, match="can't be read"):
+            knowledge.list("prices")
+    finally:
+        locked.chmod(0o755)
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0,
+    reason="needs POSIX permissions and a non-root user",
+)
+def test_an_unreadable_file_is_an_error_not_a_miss(mounted):
+    locked = mounted / "about.md"
+    locked.chmod(0o000)
+    try:
+        assert knowledge.exists("about.md") is True
+        with pytest.raises(KnowledgeError, match="can't be read") as err:
+            knowledge.read_text("about.md")
+        assert not isinstance(err.value, KnowledgeNotFound)
+    finally:
+        locked.chmod(0o644)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a FIFO")
+def test_a_file_that_is_not_regular_is_refused_as_such(mounted):
+    os.mkfifo(mounted / "pipe")
+    assert knowledge.exists("pipe") is False
+    assert "pipe" not in knowledge.list()
+    with pytest.raises(KnowledgeError, match="is not a regular file"):
+        knowledge.read_bytes("pipe")
+
+
+def test_a_decode_error_does_not_keep_the_file_bytes(mounted):
+    _tree(mounted, {"secret.bin": b"\xff\xfeTOP-SECRET"})
+    with pytest.raises(KnowledgeError) as err:
+        knowledge.read_text("secret.bin")
+    assert err.value.__context__ is None and err.value.__cause__ is None
+
+
+def test_the_cap_holds_for_what_is_read_not_what_stat_says(mounted, monkeypatch):
+    monkeypatch.setattr(knowledge, "MAX_READ_BYTES", 5)
+    _tree(mounted, {"five.txt": "12345", "six.txt": "123456"})
+    assert knowledge.read_text("five.txt") == "12345"
+    with pytest.raises(KnowledgeError, match="is over 5 bytes"):
+        knowledge.read_bytes("six.txt")
+
+
+def test_a_bare_slash_is_not_a_relative_folder(mounted):
+    with pytest.raises(KnowledgeError, match="is not a plain relative path"):
+        knowledge.list("/")

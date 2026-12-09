@@ -13,7 +13,9 @@ therefore runs the same with or without access::
     for path in knowledge.list("prices"):
         text = knowledge.read_text(path)
 
-For a local run, point ``KNOWLEDGE_DIR`` at a folder of your own.
+For a local run, point ``KNOWLEDGE_DIR`` at a folder of your own. When
+``KNOWLEDGE_DIR`` is set to something that is not a folder, every call raises
+``KnowledgeError``.
 
 A path is relative to the knowledge root, with ``/`` between folders
 (``prices/2026.csv``). Paths are compared NFC-normalised and, on the
@@ -32,11 +34,14 @@ These are plain file reads: there is no search here.
 from __future__ import annotations
 
 import builtins
+import errno
 import os
 import re
 import unicodedata
 from pathlib import Path, PurePosixPath
 
+#: ``list`` is public but is left out on purpose: a star import would replace
+#: the importer's builtin ``list``. Use ``knowledge.list(...)``.
 __all__ = [
     "DEFAULT_KNOWLEDGE_DIR",
     "KNOWLEDGE_DIR_ENV",
@@ -45,7 +50,6 @@ __all__ = [
     "KnowledgeError",
     "KnowledgeNotFound",
     "exists",
-    "list",
     "read_bytes",
     "read_text",
 ]
@@ -90,7 +94,8 @@ def _segments(path: object, *, folder: bool = False) -> builtins.list[str]:
     if folder:
         if path == "":
             return []
-        path = path.removesuffix("/")
+        if not path.startswith("/"):
+            path = path.removesuffix("/")
     shown = _shown(path)
     if not path:
         raise KnowledgeError("a knowledge path must not be empty")
@@ -117,17 +122,29 @@ def _root() -> Path | None:
     return None
 
 
+#: A name the filesystem cannot hold, or a path through a file: there is no such entry.
+_MISSING = (errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG, errno.EINVAL, errno.EILSEQ)
+
+
 def _child(parent: Path, name: str) -> Path | None:
-    """The entry of ``parent`` called ``name``, comparing names NFC-normalised."""
+    """The entry of ``parent`` called ``name``, comparing names NFC-normalised.
+
+    None when there is none. An entry that can't be looked at (no permission)
+    raises ``OSError``: unreadable is not the same as missing.
+    """
     direct = parent / name
     try:
-        if direct.is_symlink() or direct.exists():
-            return direct
-        for entry in os.scandir(parent):
+        os.lstat(direct)
+        return direct
+    except (UnicodeError, ValueError):
+        return None
+    except OSError as exc:
+        if exc.errno not in _MISSING:
+            raise
+    with os.scandir(parent) as entries:
+        for entry in entries:
             if _nfc(entry.name) == name:
                 return Path(entry.path)
-    except OSError:
-        return None
     return None
 
 
@@ -163,9 +180,15 @@ def _file(path: str) -> Path:
     found = _locate(_segments(path), path)
     if found is None:
         raise KnowledgeNotFound(f"there is no knowledge file {_shown(path)}")
-    if not found.is_file():
+    if found.is_dir():
         raise KnowledgeError(f"{_shown(path)} is a folder, not a file")
+    if not found.is_file():
+        raise KnowledgeError(f"{_shown(path)} is not a regular file")
     return found
+
+
+def _raise(error: OSError) -> None:
+    raise error
 
 
 def _list(folder: str = "") -> builtins.list[str]:
@@ -178,7 +201,8 @@ def _list(folder: str = "") -> builtins.list[str]:
     may be written with or without a trailing ``/``. Hidden names and symlinks
     are skipped.
 
-    Raises ``KnowledgeError`` for a malformed path, or when ``folder`` is a file.
+    Raises ``KnowledgeError`` for a malformed path, when ``folder`` is a file
+    or leads through a symlink, or when a folder under it can't be read.
     """
     segments = _segments(folder, folder=True)
     start = _locate(segments, folder)
@@ -189,7 +213,7 @@ def _list(folder: str = "") -> builtins.list[str]:
     prefix = PurePosixPath(*segments)
     paths = []
     try:
-        for current, dirs, files in os.walk(start, followlinks=False):
+        for current, dirs, files in os.walk(start, followlinks=False, onerror=_raise):
             dirs[:] = [
                 d
                 for d in dirs
@@ -212,7 +236,7 @@ def exists(path: str) -> bool:
 
     True for a file only: a folder is not a file, so it is false. False when
     the agent has no knowledge. Raises ``KnowledgeError`` for a malformed
-    path.
+    path, one that leads through a symlink, or one that can't be looked at.
     """
     found = _locate(_segments(path), path)
     return found is not None and found.is_file()
@@ -222,19 +246,21 @@ def read_bytes(path: str) -> bytes:
     """The bytes of the knowledge file at ``path``.
 
     Raises ``KnowledgeNotFound`` when there is no such file (or the agent has
-    no knowledge), and ``KnowledgeError`` for a malformed path, a folder, a
-    file over ``MAX_READ_BYTES`` or one that can't be read.
+    no knowledge), and ``KnowledgeError`` for a malformed path, one that
+    leads through a symlink, a folder, a file over ``MAX_READ_BYTES`` or one
+    that can't be read.
     """
     full = _file(path)
     try:
-        size = full.stat().st_size
-        if size > MAX_READ_BYTES:
-            raise KnowledgeError(f"{_shown(path)} is over {MAX_READ_BYTES} bytes")
-        return full.read_bytes()
+        with open(full, "rb") as handle:
+            data = handle.read(MAX_READ_BYTES + 1)
     except OSError as exc:
         raise KnowledgeError(
             f"{_shown(path)} can't be read: {type(exc).__name__}"
         ) from None
+    if len(data) > MAX_READ_BYTES:
+        raise KnowledgeError(f"{_shown(path)} is over {MAX_READ_BYTES} bytes")
+    return data
 
 
 def read_text(path: str) -> str:
@@ -245,11 +271,13 @@ def read_text(path: str) -> str:
     """
     data = read_bytes(path)
     try:
-        return data.decode("utf-8").removeprefix("﻿")
+        text = data.decode("utf-8")
     except UnicodeDecodeError:
-        raise KnowledgeError(
-            f"{_shown(path)} is not UTF-8 text; use read_bytes"
-        ) from None
+        text = None
+    if text is None:
+        # Raised outside the handler: a decode error keeps the file's bytes on it.
+        raise KnowledgeError(f"{_shown(path)} is not UTF-8 text; use read_bytes")
+    return text.removeprefix("\ufeff")
 
 
 # The reader's public name is ``list``, which hides the builtin for this whole
