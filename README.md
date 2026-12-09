@@ -388,6 +388,28 @@ serve(agent, name="invoices")
 - `Agent` with `"vision": True` in the model config sends PNG, JPEG, GIF and WebP images up to 5 MiB to the model as images: at most `max_images_per_turn` per turn and `max_image_bytes_per_turn` in all, each repeated image once, and only when the bytes match the declared type. Anything else is described. Every other file is described to the model in one line (kind, name, type, size); its bytes are never put in the prompt or in memory.
 - A reference is read through a `FileResolver`, which checks access and expiry for the running turn. The SDK never fetches a URL itself. `InMemoryFileResolver` stores files locally for tests (`put(data, mime_type=…, ttl=…, session_id=…)`).
 
+### Company knowledge
+
+A workspace keeps one tree of company files (price lists, policies, catalogues) and chooses which agents read which folders. `genfleet.sdk.knowledge` reads the files your agent was given, by path:
+
+```python
+from genfleet.sdk import knowledge
+
+knowledge.list()                # every file: ["about.md", "prices/2026.csv", ...]
+knowledge.list("prices")        # the files under one folder, subfolders included
+knowledge.exists("prices/2026.csv")
+knowledge.read_text("prices/2026.csv")   # UTF-8 text
+knowledge.read_bytes("catalogue.pdf")    # any file
+```
+
+- **Paths** are relative to the knowledge root with `/` between folders, and `list()` returns them sorted, ready to pass to a read. They are compared NFC-normalised and, on the platform, case-sensitive; a local folder on macOS or Windows usually ignores case, so write paths exactly as `list()` returns them.
+- **No access is an empty tree.** When the workspace gave the agent no knowledge, `list()` returns `[]`, `exists()` is false and a read raises `KnowledgeNotFound`, so the same code runs with or without access. A folder that is missing, or outside what the agent was given, is empty too.
+- **A model may choose the path.** A path that is absolute, longer than 1,024 bytes, has `..`, a backslash, a control character or a hidden name, or leads through a symlink or outside the folder, raises `KnowledgeError`. Errors name the path, never a file's text. `KnowledgeNotFound` is a `KnowledgeError`, so catch it first when a missing file is expected.
+- **Files are read-only and read whole** (up to 32 MiB). `read_text` raises `KnowledgeError` for a file that is not UTF-8 text; use `read_bytes` for PDFs and images. There is no search here.
+- **Locally,** set `KNOWLEDGE_DIR` to a folder of your own.
+
+The calls read from disk, so in async code with large files call them through `await asyncio.to_thread(...)`.
+
 ### With audit logging
 
 ```python
@@ -480,6 +502,7 @@ Token usage (input/output/total tokens) is tracked automatically for OpenAI, Ant
 | `ToolContext` | Class | A tool's own config and secrets, injected by annotation, with the turn's allowed links (`ctx.links`) and the tool's cache (`ctx.cache`) |
 | `ToolLinks` / `normalise_link` | Class / Function | The links a tool may fetch on this turn; the form links are compared in |
 | `ToolCache` | Class | A tool's cache: `get(key)` / `put(key, value, ttl_seconds)` |
+| `genfleet.sdk.knowledge` | Module | Read the workspace's company knowledge by path: `list`, `exists`, `read_text`, `read_bytes` |
 
 ## @tool decorator
 
