@@ -16,7 +16,10 @@ therefore runs the same with or without access::
 For a local run, point ``KNOWLEDGE_DIR`` at a folder of your own.
 
 A path is relative to the knowledge root, with ``/`` between folders
-(``prices/2026.csv``). Paths are compared NFC-normalised and case-sensitive.
+(``prices/2026.csv``). Paths are compared NFC-normalised and, on the
+platform, case-sensitive: ``Prices/2026.csv`` is another file. A local folder
+on a filesystem that ignores case (the default on macOS and Windows) finds it
+all the same, so write paths exactly as ``list()`` returns them.
 A path that is absolute, is longer than 1,024 bytes, has a backslash, a control character, an empty,
 ``.`` or ``..`` segment or a hidden name (a leading ``.``), or that leads
 through a symlink or outside the knowledge folder, is refused with
@@ -249,6 +252,9 @@ def read_text(path: str) -> str:
         ) from None
 
 
-# Bound last: inside this module ``list`` must stay the builtin until here.
+# The reader's public name is ``list``, which hides the builtin for this whole
+# module: every function here runs after this line. So nothing in this module
+# may call or test against a bare ``list``; use ``builtins.list``, ``sorted``
+# or a comprehension.
+_list.__name__ = _list.__qualname__ = "list"
 list = _list
-list.__name__ = list.__qualname__ = "list"

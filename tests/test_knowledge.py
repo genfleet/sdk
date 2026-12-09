@@ -108,6 +108,32 @@ def test_an_agent_without_knowledge_reads_an_empty_tree(not_mounted):
         knowledge.read_bytes("about.md")
 
 
+def test_the_default_folder_present_but_empty_is_an_empty_tree(tmp_path, monkeypatch):
+    # On the platform the default folder is always there; without access it is empty.
+    monkeypatch.delenv(KNOWLEDGE_DIR_ENV, raising=False)
+    monkeypatch.setattr(knowledge, "DEFAULT_KNOWLEDGE_DIR", str(tmp_path))
+    assert knowledge.list() == []
+    assert knowledge.list("prices") == []
+    assert knowledge.exists("about.md") is False
+    with pytest.raises(KnowledgeNotFound):
+        knowledge.read_text("about.md")
+
+
+def test_the_default_folder_is_read_when_the_variable_is_unset(tmp_path, monkeypatch):
+    monkeypatch.delenv(KNOWLEDGE_DIR_ENV, raising=False)
+    monkeypatch.setattr(
+        knowledge, "DEFAULT_KNOWLEDGE_DIR", str(_tree(tmp_path, {"prices/a.csv": "x"}))
+    )
+    assert knowledge.list() == ["prices/a.csv"]
+    assert knowledge.read_text("prices/a.csv") == "x"
+
+
+def test_an_empty_variable_means_the_default_folder(tmp_path, monkeypatch):
+    monkeypatch.setenv(KNOWLEDGE_DIR_ENV, "")
+    monkeypatch.setattr(knowledge, "DEFAULT_KNOWLEDGE_DIR", str(tmp_path / "absent"))
+    assert knowledge.list() == []
+
+
 def test_a_named_folder_that_is_missing_raises(tmp_path, monkeypatch):
     monkeypatch.setenv(KNOWLEDGE_DIR_ENV, str(tmp_path / "nope"))
     with pytest.raises(KnowledgeError, match="is not a directory"):
@@ -280,6 +306,20 @@ def test_a_name_stored_decomposed_is_listed_and_read_as_nfc(mounted):
     _tree(mounted, {f"menu/{nfd}": "coffee"})
     assert knowledge.list("menu") == [f"menu/{nfc}"]
     assert knowledge.read_text(f"menu/{nfc}") == "coffee"
+
+
+def test_nothing_in_the_module_uses_the_hidden_builtin():
+    # ``list`` is the reader inside the module, so a bare builtin use would call it.
+    import ast
+    import inspect
+
+    tree = ast.parse(inspect.getsource(knowledge))
+    loads = [
+        n.lineno
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Name) and n.id == "list" and isinstance(n.ctx, ast.Load)
+    ]
+    assert loads == []
 
 
 def test_paths_are_case_sensitive_in_what_they_return(mounted):
