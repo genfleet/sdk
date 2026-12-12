@@ -80,6 +80,7 @@ from .parts import (
     VideoPart,
     part_for,
 )
+from .platform_files import PlatformFileResolver
 from .platform_state import PlatformStateError, PlatformStateStore
 from .protocol import AgentFactory, AgentProtocol, ToolProtocol
 from .schemas import (
@@ -114,6 +115,7 @@ __all__ = [
     "Agent",
     "StateStore",
     "LocalStateStore",
+    "PlatformFileResolver",
     "PlatformStateStore",
     "PlatformStateError",
     "state_for",
