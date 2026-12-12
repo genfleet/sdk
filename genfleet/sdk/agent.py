@@ -63,6 +63,7 @@ from .confirmations import (
     _sensitive_flags_of,
 )
 from .files import FileAccessError, FileResolver, read_part
+from .platform_files import PlatformFileResolver
 from .parts import ImagePart, UnsupportedInput, looks_like, media_of, mime_patterns
 from .parts import accepts as _accepts
 from .connector_calls import ConnectorTool
@@ -391,7 +392,9 @@ class Agent:
         # A `serve(accepted_input_types=…)` override doesn't change this: it
         # rides on each turn it admits (`AgentInput._served_input_types`).
         self.accepted_input_types: tuple[str, ...] = mime_patterns(accepts)
-        self._files = files
+        # A reference to a file a customer sent is read through the platform's
+        # resolver when the platform configured one and none was given.
+        self._files = files if files is not None else PlatformFileResolver.from_env()
         if max_images_per_turn < 0 or max_image_bytes_per_turn < 0:
             raise ValueError("image limits must not be negative")
         self._max_images_per_turn = max_images_per_turn
