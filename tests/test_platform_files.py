@@ -127,3 +127,57 @@ def test_agent_uses_the_platform_resolver_when_configured(monkeypatch):
     assert _agent(files=mine)._files is mine
     monkeypatch.delenv(FILES_URL_ENV)
     assert _agent()._files is None
+
+
+# --- the customer's folder, listed for the running turn ----------------------------
+
+LISTED = {"uri": REF, "name": "floor plan.pdf", "mime_type": "application/pdf", "size": 14, "received_at": "2026-12-12T10:00:00.000Z"}
+
+
+async def test_lists_the_customers_files_next_to_the_read_path_naming_the_turn(platform):
+    from genfleet.sdk.platform_files import CustomerFile
+
+    Platform.answer = (200, json.dumps({"files": [LISTED]}).encode())
+    resolver = PlatformFileResolver(platform, "spawn-token")
+    files = await resolver.list(metadata={"session_id": "s-1", "turn_id": "t-1", "other": "x"})
+    assert files == [CustomerFile(**LISTED)]
+    path, body, auth = Platform.calls[0]
+    assert (path, body, auth) == ("/files/list", {"session_id": "s-1", "turn_id": "t-1"}, "Bearer spawn-token")
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        (500, b"{}"),
+        (200, b"not json"),
+        (200, b'{"files": "x"}'),
+        (200, json.dumps({"files": [{**LISTED, "uri": "https://evil.example/x"}]}).encode()),
+        (200, json.dumps({"files": [{**LISTED, "size": "14"}]}).encode()),
+        (200, json.dumps({"files": [{"uri": REF}]}).encode()),
+    ],
+)
+async def test_a_listing_that_is_not_one_is_a_file_access_error(platform, answer):
+    Platform.answer = answer
+    with pytest.raises(FileAccessError):
+        await PlatformFileResolver(platform, "t").list(metadata={})
+
+
+async def test_customer_files_and_read_use_the_running_turn_and_are_empty_off_the_platform(platform, monkeypatch):
+    from genfleet.sdk.files import UnsupportedReference
+    from genfleet.sdk.platform_files import customer_files, read_customer_file
+    from genfleet.sdk.turn import call_within
+
+    monkeypatch.delenv(FILES_URL_ENV, raising=False)
+    monkeypatch.delenv(FILES_TOKEN_ENV, raising=False)
+    assert await customer_files() == []
+    with pytest.raises(UnsupportedReference):
+        await read_customer_file(REF, max_bytes=10)
+
+    monkeypatch.setenv(FILES_URL_ENV, platform)
+    monkeypatch.setenv(FILES_TOKEN_ENV, "spawn-token")
+    Platform.answer = (200, json.dumps({"files": [LISTED]}).encode())
+    turn = {"session_id": "s-9", "turn_id": "t-9"}
+    assert [f.name for f in await call_within(turn, customer_files())] == ["floor plan.pdf"]
+    Platform.answer = (200, b"%PDF-1.7 bytes")
+    assert await call_within(turn, read_customer_file(REF, max_bytes=1000)) == b"%PDF-1.7 bytes"
+    assert [c[1].get("turn_id") for c in Platform.calls] == ["t-9", "t-9"]
