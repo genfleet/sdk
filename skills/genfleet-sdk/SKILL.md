@@ -175,6 +175,10 @@ async def call(self, tool_call):
 - **`ctx.cache`**: `await ctx.cache.get(key)` / `await ctx.cache.put(key, value, ttl_seconds)`. Shared by the workspace's agents on the platform, off locally, never raises. `put` returns whether the value was stored. JSON values up to 256 KB.
 - **`usage`**: return a dict with `"usage": {"credits": 0.1, "units": {"pages": 1}}` (`credits` required, no other keys) to report what a call cost. It goes on the call's `tool_result` event and the model reads the dict as JSON.
 
+### Calculation sheets: `genfleet.sdk.sheets` (0.34)
+
+A workspace can give an agent calculation sheets (declared inputs, fixed settings, formulas, outputs; versioned and tested by the workspace). `await sheets.list_sheets()` returns the ones the agent can run, with each sheet's `sheet` name, `inputs` (name, label, type, unit, range) and `outputs`. `await sheets.calculate(sheet, inputs)` returns `outputs`, `cells` (every cell), `settings`, `version` and `versionId`. Plain functions: wrap them in your own `@tool` for the model. Every failure raises `SheetError` (`code`: `unknown_sheet`, `invalid_inputs` with `problems`, `calculation_error` with `reason`/`cell`, `sheet_unavailable`, `rate_limited`, `credits_exhausted`, `turn_not_running`, `no_turn`, `invalid_request`, `not_on_platform`, `unavailable`); return `str(error)` to the model and never replace a failed calculation with a figure of your own. Only during a turn.
+
 ### Sending messages: `send_message`
 
 For alerts to staff, follow-ups and templates (the normal reply is sent automatically):
