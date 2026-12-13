@@ -410,6 +410,57 @@ knowledge.read_bytes("catalogue.pdf")    # any file
 
 The calls read from disk, so in async code with large files call them through `await asyncio.to_thread(...)`.
 
+### Calculation sheets
+
+A workspace can give an agent *calculation sheets*: named calculations with declared inputs, settings the workspace fixes, formulas and outputs. The workspace versions and tests each sheet; the agent supplies the inputs and gets the result back. `genfleet.sdk.sheets` runs them:
+
+```python
+from genfleet.sdk import sheets
+
+for sheet in await sheets.list_sheets():
+    print(sheet["sheet"], sheet["description"], [i["name"] for i in sheet["inputs"]])
+
+result = await sheets.calculate("delivery-price", {"distance": 20, "weight": 3})
+result["outputs"]    # [{"name": "price", "label": "Price", "unit": "USD", "value": 2000}]
+result["cells"]      # every cell's value: [{"name": "base", "value": 1800}, ...]
+result["settings"]   # the values the sheet used: [{"name": "rate", "unit": "per km", "value": 100}]
+result["version"]    # the sheet's version (and result["versionId"]), to record with what you produce
+```
+
+- **`list_sheets()`** returns the sheets the agent can run now, each with `sheet` (the name to call it by), `name`, `description`, `version`, `inputs` (name, label, type, unit and range) and `outputs` (name, label, unit). It is empty when the workspace has turned none on.
+- **`calculate(sheet, inputs)`** takes the sheet's name and a mapping of input names to values. An agent always runs its own sheets at their current version: there is no workspace, agent or version to pass.
+- **Every failure raises `SheetError`**, with a `code` and a `message`; `str(error)` is `"<code>: <message>"`. There is never a partial or estimated result.
+
+| `code` | Meaning |
+|--------|---------|
+| `unknown_sheet` | The agent has no sheet turned on with that name |
+| `invalid_inputs` | An input is missing, unknown, of the wrong type or out of range; `error.problems` lists each as `{"input", "problem"}` |
+| `calculation_error` | The sheet ran into an error or one of its own checks; `error.reason`, and `error.cell` when there is one |
+| `sheet_unavailable` | The workspace has to save the sheet again |
+| `rate_limited` | Too many calls; wait before trying again |
+| `credits_exhausted` | The workspace has used its credits |
+| `turn_not_running`, `no_turn` | Sheets are used during a turn; this call was made outside one, or after it ended |
+| `invalid_request` | The sheet name or the inputs cannot be sent (inputs hold JSON values: finite numbers, text, true or false) |
+| `not_on_platform` | A local run: nothing was sent |
+| `unavailable` | The platform did not answer, or answered something else |
+
+These are plain functions, not tools. To let a model run a sheet, wrap them in a tool of your own and pass the refusal on as it is:
+
+```python
+import json
+from genfleet.sdk import sheets, tool
+
+@tool
+async def run_sheet(sheet: str, inputs: dict) -> str:
+    """Run one of the workspace's calculation sheets. Never work a figure out yourself."""
+    try:
+        return json.dumps(await sheets.calculate(sheet, inputs))
+    except sheets.SheetError as exc:
+        return f"{exc}. Nothing was calculated: do not estimate the result; say what went wrong."
+```
+
+A figure should only ever come from a sheet's result. When a call fails, report the failure; do not fall back to a number of your own.
+
 ### With audit logging
 
 ```python
@@ -503,6 +554,7 @@ Token usage (input/output/total tokens) is tracked automatically for OpenAI, Ant
 | `ToolLinks` / `normalise_link` | Class / Function | The links a tool may fetch on this turn; the form links are compared in |
 | `ToolCache` | Class | A tool's cache: `get(key)` / `put(key, value, ttl_seconds)` |
 | `genfleet.sdk.knowledge` | Module | Read the workspace's company knowledge by path: `list`, `exists`, `read_text`, `read_bytes` |
+| `genfleet.sdk.sheets` | Module | Run the workspace's calculation sheets: `calculate(sheet, inputs)`, `list_sheets()`, `SheetError` |
 
 ## @tool decorator
 
