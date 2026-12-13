@@ -64,6 +64,7 @@ push.
 | `description` | no | `""` | A one-line description. `gf agents push --create` uses it as the agent's description. |
 | `entry` | no | `"agent:build_agent"` | `module:callable` for the agent factory. See the [agent factory guide](agent-factory.md). |
 | `model_choice` | no | `false` | `true` when the agent reads its model id from the `AGENT_MODEL` environment variable. Workspace owners and admins can then choose its model on the agent's page. See below. |
+| `accepts` | no | `[]` | The file types the agent reads besides text, as MIME types: `["application/pdf", "image/*"]`. See below. |
 
 **`kind`.** The parser accepts exactly these three values and rejects any
 other. It doesn't attach behaviour to them. An agent written as a Python
@@ -104,6 +105,26 @@ The workspace picks from the models the platform offers, and the agent
 restarts on its new model. With no choice, `AGENT_MODEL` is unset and your
 default applies. Leave `model_choice` out when the code ignores `AGENT_MODEL`:
 the page then shows no model picker, since a choice would change nothing.
+
+**Files from customers.** List the file types the agent reads in `accepts`:
+
+```toml
+[agent]
+name = "intake"
+accepts = ["application/pdf", "image/*"]
+```
+
+Each entry is a MIME type, `type/*`, or `*/*` (a bare `*` means `*/*`).
+Entries are lowercased and duplicates dropped; at most 20. Leave it out, or
+write `[]`, and the agent reads text only. A workspace can let the agent read
+the files its customers send only when this lists at least one type, and only
+files of these types are kept for it. It is read from the manifest, so declare
+the same types to `Agent(accepts=...)` in your code, which decides what a turn
+may carry. The parsed list is `AgentManifest.accepted_input_types`.
+
+`accepts` inside `[agent]` is a list. The `[accepts.<key>]` tables further
+down are hand-offs, a different thing; a table written as `[agent] accepts`
+is an error that tells you to move it to the top level.
 
 ### `[data]`
 

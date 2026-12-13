@@ -633,3 +633,63 @@ def test_contacts_limits_are_exported():
 def test_bad_contacts_settings_are_refused(tmp_path, body, message):
     with pytest.raises(ManifestError, match=message):
         load_agent_manifest(_agent_dir(tmp_path, '[agent]\nname = "a"\n' + body))
+
+
+def test_agent_accepts_lists_file_types_beside_accepts_tables(tmp_path):
+    body = _HANDOFFS.replace(
+        'name = "customer-service"\n',
+        'name = "customer-service"\naccepts = [" Application/PDF ", "image/*", "image/*", "*"]\n',
+    )
+    manifest = load_agent_manifest(_agent_dir(tmp_path, body))
+    assert manifest.accepted_input_types == ["application/pdf", "image/*", "*/*"]
+    assert manifest.accepts["lead"].kind == "lead.v1"
+
+
+def test_agent_accepts_absent_or_empty_reads_no_files(tmp_path):
+    assert load_agent_manifest(_agent_dir(tmp_path, '[agent]\nname = "a"\n')).accepted_input_types == []
+    assert load_agent_manifest(_agent_dir(tmp_path, '[agent]\nname = "a"\naccepts = []\n')).accepted_input_types == []
+
+
+def test_agent_accepts_takes_twenty_file_types(tmp_path):
+    types = ", ".join(f'"application/x-{i}"' for i in range(20))
+    manifest = load_agent_manifest(_agent_dir(tmp_path, f'[agent]\nname = "a"\naccepts = [{types}]\n'))
+    assert len(manifest.accepted_input_types) == 20
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '[agent]\nname = "a"\naccepts = {}\n',
+        '[agent]\nname = "a"\naccepts = { lead = { kind = "lead.v1" } }\n',
+        '[agent]\nname = "a"\n[agent.accepts.lead]\nkind = "lead.v1"\n',
+    ],
+)
+def test_a_table_under_agent_accepts_is_a_misplaced_handoff(tmp_path, body):
+    with pytest.raises(ManifestError, match=r"\[agent\] has 'accepts', which is its own table: write \[accepts\] at the top level"):
+        load_agent_manifest(_agent_dir(tmp_path, body))
+
+
+@pytest.mark.parametrize(
+    "value, message",
+    [
+        ('"application/pdf"', "must be a list of at most 20"),
+        ("1", "must be a list of at most 20"),
+        ("[" + ", ".join(['"image/png"'] * 21) + "]", "must be a list of at most 20"),
+        ('["pdf"]', "each entry is a MIME type"),
+        ('[".pdf"]', "each entry is a MIME type"),
+        ('["image/"]', "each entry is a MIME type"),
+        ('["*/png"]', "each entry is a MIME type"),
+        ('["a/b/c"]', "each entry is a MIME type"),
+        ('["text/html; x=1"]', "each entry is a MIME type"),
+        ('[""]', "each entry is a MIME type"),
+        ("[1]", "each entry is a MIME type"),
+    ],
+)
+def test_bad_agent_accepts_are_refused(tmp_path, value, message):
+    with pytest.raises(ManifestError, match=message):
+        load_agent_manifest(_agent_dir(tmp_path, f'[agent]\nname = "a"\naccepts = {value}\n'))
+
+
+def test_agent_accepts_has_one_spelling(tmp_path):
+    with pytest.raises(ManifestError, match="as 'accepts', not 'accepted_input_types'"):
+        load_agent_manifest(_agent_dir(tmp_path, '[agent]\nname = "a"\naccepted_input_types = ["image/*"]\n'))

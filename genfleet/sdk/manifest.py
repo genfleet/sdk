@@ -53,6 +53,14 @@ MAX_SETTING_CONTACT_NAME = 80
 MAX_HANDOFFS = 8
 #: At most this many ``options`` on one ``[sends.<key>]``.
 MAX_HANDOFF_OPTIONS = 8
+#: At most this many file types in ``[agent] accepts``.
+MAX_INPUT_TYPES = 20
+
+# A file type in ``[agent] accepts``: ``type/subtype``, ``type/*`` or ``*/*``.
+# The same rule, limit and normalisation as the platform's reader
+# (backend ``src/marketplace/archive-manifest.ts``, ``archiveInputTypes``),
+# so a manifest the SDK passes is one the platform reads.
+_INPUT_TYPE = re.compile(r"\*/\*|[a-z0-9][a-z0-9!#$&^_.+-]{0,126}/(\*|[a-z0-9][a-z0-9!#$&^_.+-]{0,126})")
 
 # A connector slot, a setting key, and a connector provider share one shape.
 _KEY = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
@@ -478,6 +486,10 @@ class AgentManifest(BaseModel):
     sends: dict[str, SendSpec] = Field(default_factory=dict)
     #: The ``[accepts.<key>]`` tables, by key: hand-offs the agent can receive.
     accepts: dict[str, AcceptSpec] = Field(default_factory=dict)
+    #: ``[agent] accepts``: the file types (MIME types such as
+    #: ``application/pdf`` or ``image/*``) the agent reads besides text,
+    #: lowercased and deduplicated. Not the ``[accepts.<key>]`` hand-offs.
+    accepted_input_types: list[str] = Field(default_factory=list)
     #: ``module:symbol`` of the ASGI app serving the agent's views
     #: (``genfleet.sdk.views.Views``), next to the manifest.
     views_app: str | None = None
@@ -539,6 +551,22 @@ class AgentManifest(BaseModel):
                 )
             if model not in out:
                 out.append(model)
+        return out
+
+    @field_validator("accepted_input_types", mode="before")
+    @classmethod
+    def _input_types_are_mime_types(cls, value: Any) -> list[str]:
+        if not isinstance(value, list) or len(value) > MAX_INPUT_TYPES:
+            raise ValueError(f"[agent] accepts must be a list of at most {MAX_INPUT_TYPES} MIME types")
+        out: list[str] = []
+        for entry in value:
+            mime = entry.strip().lower() if isinstance(entry, str) else ""
+            if mime == "*":
+                mime = "*/*"
+            if not _INPUT_TYPE.fullmatch(mime):
+                raise ValueError("[agent] accepts: each entry is a MIME type such as 'application/pdf' or 'image/*'")
+            if mime not in out:
+                out.append(mime)
         return out
 
     @property
@@ -639,6 +667,11 @@ def load_agent_manifest(directory: Path | str) -> AgentManifest:
     agent = raw.get("agent")
     if not isinstance(agent, dict):
         raise ManifestError(path, "missing an [agent] section")
+    agent = dict(agent)
+    # `[agent] accepts = [...]` lists file types; a table there is a misplaced `[accepts.<key>]`.
+    input_types = agent.pop("accepts") if "accepts" in agent and not isinstance(agent["accepts"], dict) else []
+    if "accepted_input_types" in agent:
+        raise ManifestError(path, "[agent] lists its file types as 'accepts', not 'accepted_input_types'")
     misplaced = sorted(_OWN_TABLES & agent.keys())
     if misplaced:
         raise ManifestError(path, f"[agent] has {misplaced[0]!r}, which is its own table: write [{misplaced[0]}] at the top level")
@@ -646,6 +679,7 @@ def load_agent_manifest(directory: Path | str) -> AgentManifest:
     try:
         return AgentManifest(
             **agent,
+            accepted_input_types=input_types,
             tools=_parse_refs(raw.get("tools"), "tools", path),
             mcps=_parse_refs(raw.get("mcps"), "mcps", path),
             content=_parse_data(raw, path),
