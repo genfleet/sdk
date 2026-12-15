@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.34.1 — 2026-12-15
+
 - **Fixed: `[agent] accepts` was refused, so an agent could not declare the file types it reads.** `load_agent_manifest` (and so `gf agents push`) took `accepts` inside `[agent]` for a misplaced `[accepts.<key>]` hand-off table. It now reads `[agent] accepts = ["application/pdf", "image/*"]` as the file types the agent reads from customers, exposed as `AgentManifest.accepted_input_types`, checked as the platform checks it: a list of at most 20 MIME types (`type/subtype`, `type/*` or `*/*`; a bare `*` is `*/*`), lowercased and deduplicated. Absent or `[]` means text only. A table under `[agent] accepts` still gets the error telling you to write `[accepts]` at the top level, and the `[accepts.<key>]` hand-off tables are unchanged.
 
 ## 0.34.0 — 2026-12-13
