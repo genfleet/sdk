@@ -1,24 +1,30 @@
 ---
 name: genfleet-sdk
-description: "Build, serve and publish AI agents with the genfleet-sdk Python package. Use whenever code imports genfleet.sdk or the user mentions Genfleet, genfleet-sdk, Agent(role=, model=, tools=, mcps=, memory=, skills=, state=, accepts=), @tool with audiences or sensitive, ToolContext, load_tools or build_agent(remote_tools), genfleet.toml, Skill and load_skills, StateStore, send_message, file or image parts and FileResolver, serve() or create_app() and A2A, or AgentProtocol wrappers around LangChain or CrewAI. Also trigger in any project that depends on genfleet-sdk."
+description: "Build, serve and publish AI agents with the genfleet-sdk Python package. Use whenever code imports genfleet.sdk or the user mentions Genfleet, genfleet-sdk, Agent(role=, model=, tools=, mcps=, memory=, skills=, state=, accepts=), @tool with audiences or sensitive, ToolContext (links, cache, usage), load_tools or build_agent(remote_tools), agent.toml or tool genfleet.toml, agent views (genfleet.sdk.views), scheduled or event-driven triggers, connectors, connector_tools, call_connection, reply, handoffs, escalate, knowledge, sheets, Skill and load_skills, StateStore, send_message, file or image parts and FileResolver/PlatformFileResolver, serve() or create_app() and A2A, or AgentProtocol wrappers around LangChain or CrewAI. Also trigger in any project that depends on genfleet-sdk."
 ---
 
 # Genfleet SDK
 
 The genfleet-sdk is the developer interface for the Genfleet agent marketplace. Developers declare an agent with `Agent()`, and the SDK handles provider selection, tool dispatch, memory, skills, files and MCP connections.
 
-The SDK is **open-source**. Core (`pydantic>=2.7`) has zero LLM dependencies. Provider libraries are installed as optional extras. This skill matches 0.21.x.
+The SDK is **open-source**. Core (`pydantic>=2.7`) has zero LLM dependencies. Provider libraries are installed as optional extras. This skill matches 0.34.x.
 
 ## Installation
 
 ```bash
-pip install "genfleet-sdk @ git+https://github.com/genfleet/sdk@dev"                    # core (pydantic only)
-pip install "genfleet-sdk[openai,serve] @ git+https://github.com/genfleet/sdk@dev"      # OpenAI + A2A server
-pip install "genfleet-sdk[anthropic,serve] @ git+https://github.com/genfleet/sdk@dev"   # Anthropic + A2A server
-pip install "genfleet-sdk[all] @ git+https://github.com/genfleet/sdk@dev"               # everything
+pip install genfleet-sdk                        # core (pydantic only)
+pip install "genfleet-sdk[openai,serve]"        # OpenAI + A2A server
+pip install "genfleet-sdk[anthropic,serve]"     # Anthropic + A2A server
+pip install "genfleet-sdk[all]"                 # everything
 ```
 
-Installed from GitHub rather than PyPI: the package is not published yet, so the git reference is the supported way to get it. **Pin a tag or commit** (`@<tag-or-sha>`) for anything you ship; `@dev` is the moving latest and can change under you. Requires **Python 3.12+**. Extras: `openai`, `anthropic`, `gemini`, `memory` (Redis), `mcp`, `serve`, `all`.
+`genfleet-sdk` is published on PyPI. For unreleased changes on `dev`, install from GitHub:
+
+```bash
+pip install "genfleet-sdk @ git+https://github.com/genfleet/sdk@dev"
+```
+
+**Pin a tag or commit** (`@<tag-or-sha>`) if installing unreleased code for anything you ship; `@dev` is the moving latest. Requires **Python 3.12+**. Extras: `openai`, `anthropic`, `gemini`, `memory` (Redis), `mcp`, `serve`, `all`.
 
 ## The Core Pattern
 
@@ -141,7 +147,7 @@ def issue_refund(order_id: str, amount: float) -> str: ...
 - Your marking is only the default: the tenant owner sets each tool's audience on the platform, and that setting wins, wider or narrower. It reaches the agent as `metadata["genfleet.tool_audiences"]`.
 - `sensitive=True`: the call does not run when the model makes it. The model is told it awaits approval, a workspace owner or admin approves the exact call, then it runs once in a follow-up turn. A sensitive tool is refused on a call from another agent. The owner can also mark or unmark tools on the platform.
 - `customer_safe=True` is **deprecated** (0.18, removed in 1.0): it meant both audiences. Use `audiences=[...]`. Do not combine the two.
-- Outside the platform there are no roles and nothing is filtered. Who an agent serves is set by the workspace owner in the dashboard, not in `genfleet.toml`.
+- Outside the platform there are no roles and nothing is filtered. Who an agent serves is set by the workspace owner in the dashboard, not in `agent.toml`.
 
 ### ToolContext: tool settings and secrets (0.21)
 
@@ -169,6 +175,20 @@ async def call(self, tool_call):
 - **Locally** set `tool_env_namespace(slug) + "__CONFIG"` and `"__SECRETS"` (each a JSON object), or a plain variable named like the secret (`api_token` or `API_TOKEN`).
 - Annotate as `ToolContext`, `ToolContext | None` or `Optional[ToolContext]`; any other spelling that names it raises `TypeError`. A tool from `load_tools()` shares the agent process, so its settings are not isolated from the agent's code.
 
+### ToolContext: links, cache and usage (0.33)
+
+- **`ctx.links`**: a tool that fetches a URL the model chose calls `ctx.links.allowed(url)`, fetches the normalised link it returns, and refuses when it returns `None` (return `"link_not_allowed: ..."`). Allowed links are the ones in the person's own message this turn, plus the ones a tool added this turn with `ctx.links.add(urls)` (a search tool's results; never links found in a page's text). The path and query must match exactly. A turn from another agent starts with none, and outside a running tool call none are allowed.
+- **`ctx.cache`**: `await ctx.cache.get(key)` / `await ctx.cache.put(key, value, ttl_seconds)`. Shared by the workspace's agents on the platform, off locally, never raises. `put` returns whether the value was stored. JSON values up to 256 KB.
+- **`usage`**: return a dict with `"usage": {"credits": 0.1, "units": {"pages": 1}}` (`credits` required, no other keys) to report what a call cost. It goes on the call's `tool_result` event and the model reads the dict as JSON.
+
+### Company knowledge: `genfleet.sdk.knowledge` (0.34)
+
+A workspace keeps one tree of company files (price lists, policies, catalogues) and grants agents read-only access to chosen folders. `genfleet.sdk.knowledge` reads them by relative `/`-separated path: `knowledge.list(folder="")`, `knowledge.exists(path)`, `knowledge.read_text(path)` (UTF-8), `knowledge.read_bytes(path)` (up to 32 MiB). No access is an empty tree (`list()` → `[]`, `exists()` → `False`, reads raise `KnowledgeNotFound`). Invalid or escaping paths raise `KnowledgeError` (`KnowledgeNotFound` subclasses it). Locally set `KNOWLEDGE_DIR`; in async code with large files wrap calls in `asyncio.to_thread(...)`.
+
+### Calculation sheets: `genfleet.sdk.sheets` (0.34)
+
+A workspace can give an agent calculation sheets (declared inputs, fixed settings, formulas, outputs; versioned and tested by the workspace). `await sheets.list_sheets()` returns the ones the agent can run, with each sheet's `sheet` name, `inputs` (name, label, type, unit, range) and `outputs`. `await sheets.calculate(sheet, inputs)` returns `outputs`, `cells` (every cell), `settings`, `version` and `versionId`. Plain functions: wrap them in your own `@tool` for the model. Every failure raises `SheetError` (`code`: `unknown_sheet`, `invalid_inputs` with `problems`, `calculation_error` with `reason`/`cell`, `sheet_unavailable`, `rate_limited`, `credits_exhausted`, `turn_not_running`, `no_turn`, `invalid_request`, `not_on_platform`, `unavailable`); return `str(error)` to the model and never replace a failed calculation with a figure of your own. Only during a turn.
+
 ### Sending messages: `send_message`
 
 For alerts to staff, follow-ups and templates (the normal reply is sent automatically):
@@ -182,6 +202,46 @@ agent = Agent(..., tools=[send_message_tool])   # model-facing form: failures co
 ```
 
 `to` is `"<channel>:<address>"` (the inbound turn's `session_id` has that shape). Free text reaches only a contact who wrote in the last 24 hours; otherwise send an approved `template`. `ChannelSendError.code` names a refusal the agent can act on: `outside_window` (send a template), `cold_send_disabled`, `no_binding`, `invalid_request`, `send_rejected`, and `not_in_sandbox` when the agent is not hosted. A refusal means nothing was sent; with no `code`, `delivery_unknown` says the message may have gone out, so do not blindly resend.
+
+### Alerting staff: `escalate`
+
+To hand a conversation to a human, name staff from the workspace's staff list; the platform delivers to your workspace's staff, and the agent never handles an address:
+
+```python
+from genfleet.sdk import EscalationError, escalate, escalate_tool, staff_directory
+
+result = await escalate(["role:sales"], "Mona wants a quote; waiting for a call.")  # session defaults to the turn's session_id
+result.outcome                 # "sent" | "unknown" | "not_sent"
+await staff_directory()        # [StaffMember(name, role, is_default), ...]
+agent = Agent(..., tools=[escalate_tool])   # operators and customers; fixed answers "sent", "already escalated: ...", "delivery unknown, do not resend" or "not sent: ...", never names
+```
+
+`to` is up to 5 of: a staff name (any case), `"role:<role>"`, `"default"`; every entry must name someone. `text` is plain, at most 4000 characters. The platform alerts each person once per conversation per 10 minutes (3 tries if not reached) and at most 30 times an hour per agent. `EscalationError` (a `ChannelSendError`) codes: `unknown_recipient` (message lists valid roles, never names), `already_escalated`, `rate_limited`, `invalid_request`, `no_session`, `not_in_sandbox`; no code means `delivery_unknown`: do not resend.
+
+### Calling the workspace's API: `call_connection`
+
+```python
+from genfleet.sdk import ConnectionCallError, call_connection
+
+r = await call_connection("erp", "POST", "/integrations/leads", {"phone": "2010..."}, idempotency_key="evt-1:lead", timeout=10)
+r.status, r.ok, r.json(), r.headers.get("content-type")  # headers holds only what the API sent
+```
+
+The workspace sets up a Custom API connection (name, base URL, key header, key) in the dashboard; the platform adds the key and calls that host only. No headers from the agent; `User-Agent` is `genfleet-<agent>/<version>`. Any API status is a `ConnectionResponse`; redirects are not followed. `ConnectionCallError` codes: `unknown_connection`, `agent_not_allowed`, `host_refused`, `invalid_request`, `timeout`, `transport`, `too_large`, `not_in_sandbox`; `may_have_reached_api` for a write's resend decision.
+
+### Connector tools and `reply`
+
+```python
+from genfleet.sdk import Agent, ConnectorToolError, connector_tools, reply, reply_tool
+
+tools = [*connector_tools()]          # or connector_tools("erp"): one [connectors.<slot>] slot
+if (r := reply_tool()) is not None:   # None unless the agent is on a channel
+    tools.append(r)
+agent = Agent(..., tools=tools)
+await reply("One moment, checking.", quote=None)   # into this conversation now; ReplyResult(message_ids, quoted)
+```
+
+Connector tools are the tools a workspace defined and verified on its Custom API connections. Opt-in: nothing is added unless the code adds it. Model-facing names are `<connection>__<tool>` as listed (never renamed), which are also the keys of the workspace's audience (default operators; `reply` operators and customers) and approval settings. They need a running turn (`no_turn`, nothing sent) and the platform (`not_in_sandbox`). The model reads the API answer as JSON (`tool, status, ok, contentType, body, truncated, bytes, bodyWithheld, note`), a refusal as `"<code>: <message>"` (platform message unchanged; e.g. `tool_not_verified`, `tool_changed`, `tool_not_allowed`, `invalid_arguments`, `approval_required`, `rate_limited`, `engine_rate_limited`, `turn_not_running`, `connection_changed`, `no_conversation`, `outside_window`), and an unknown outcome (`backend_timeout`, `backend_error`, an API timeout, no answer) as "may already have completed ... Do not call it again in this turn. Tell the person what you tried". Only `backend_unreachable` is retried (twice). A refused or uncertain call is a failed tool result; the agent's own tool of the same name always wins over a listed one. `reply` raises `ConnectorToolError` (`code`, `status`, `tool`, `outcome_unknown`, `retryable`). Code lists: `genfleet.sdk.connector_calls.REFUSAL_CODES`, `UNKNOWN_OUTCOME_CODES`, `RETRYABLE_CODES`, `LOCAL_CODES`.
 
 ## Files and parts (0.20)
 
@@ -197,7 +257,7 @@ agent = Agent(
 
 - Text is always accepted; files are refused unless declared via `accepts=`. Over A2A a refused type is error `-32005`; `Agent.run` raises `UnsupportedInput`.
 - `"vision": True` sends PNG, JPEG, GIF and WebP images (up to 5 MiB each, within `max_images_per_turn` / `max_image_bytes_per_turn`) to the model as images. Any other file is described to the model in one line; its bytes never go into the prompt or memory.
-- Bytes are inline (`data`, at most `MAX_INLINE_BYTES` = 1 MiB) or by reference (`uri`). A reference is read through a `FileResolver` (`Agent(files=...)`, `read_part`); the SDK never fetches a URL itself. `InMemoryFileResolver` is for tests.
+- Bytes are inline (`data`, at most `MAX_INLINE_BYTES` = 1 MiB) or by reference (`uri`). A reference is read through a `FileResolver` (`Agent(files=...)`, `read_part`); the SDK never fetches a URL itself. On the platform, `Agent` automatically selects `PlatformFileResolver` (`genfleet-file:` references) when configured; `InMemoryFileResolver` is for tests. During a customer turn on the platform, `genfleet.sdk.platform_files.customer_files()` lists files that customer sent (`CustomerFile(uri, name, mime_type, size, received_at)`) and `read_customer_file(uri, max_bytes=...)` reads one.
 - Return files from your own agent in `AgentOutput.parts`; declare their types with an `output_types` attribute or `serve(output_types=...)`.
 
 ## Skills (runtime instructions)
@@ -232,9 +292,17 @@ run, token = await store.pause(run.run_id, agent="orders", owner=owner_id, versi
 ```
 
 - Calls take `agent` and `owner`. Locally you choose both (use the verified caller id as `owner`); hosted, the platform sets the scope and ignores `owner`.
-- Also `checkpoint`, `resume`, `complete`, `cancel`, `purge`, `purge_subject`, `claim_effect` / `complete_effect` (a stable idempotency key for an external side effect). Payloads are capped at 64 KiB (`StateTooLarge`); `StateQuotaExceeded` and `StateError` for the rest.
+- Also `checkpoint`, `resume`, `complete`, `cancel`, `purge`, `purge_subject`, `claim_effect` / `complete_effect` (a stable idempotency key for an external side effect). Payloads are capped at 64 KiB (`StateTooLarge`); `StateQuotaExceeded`, `PlatformStateError` and `StateError` for the rest. When the workspace hits its storage limit (HTTP 402), both hosted memory and state writes raise `StorageLimitExceeded` (`limit_bytes`, `current`, `required_bytes`, `categories`; never retried).
 - **Pause is not an approval.** Whoever holds the resume token within the same owner scope can resume. Use `sensitive=True` tools for human approval.
 - `state="platform"` fails when the agent is not hosted. `LocalStateStore` refuses to open on a hosted agent.
+
+## Agent views (`genfleet.sdk.views`)
+
+An agent can serve its own pages inside Genfleet (`views_app` and `[[views]]` in `agent.toml`) with the signed-in workspace member passed as `Viewer(user_id, role, view)`. Build an ASGI app with `Views(root=...)`, `views.static(path, folder)` and `@views.route(path, methods=, min_role=)`. Pages load `/__gf/view.js` first and call `genfleet.fetch(...)` with relative URLs; they run in an opaque origin with no cookies, no storage, and no inline script/style. Run locally with `python -m genfleet.sdk.views <module:symbol> --role admin --view <id>`. See `references/views.md`.
+
+## Scheduled and event-driven work (triggers)
+
+The SDK has no built-in scheduler or event bus: an agent runs only when a turn arrives. Trigger recurring or event-driven work from outside (`curl` to `serve()` or `gf agents chat` on the platform) calling an `operator`-only tool that takes a deterministic job key (date, period, or sender event id) and records idempotency before the side effect. Background tasks outliving a turn on the platform must run in a fresh `contextvars.Context()` so state calls use the agent's background scope rather than the ended turn. See `references/triggers.md`.
 
 ## Serving over A2A
 
@@ -273,7 +341,7 @@ class MyAgent:
 
 `serve` does **not** execute `tool_calls` that such an agent yields: it only relays text, files and tool events. Run your tools inside `run` and yield the final text. See `references/frameworks.md`.
 
-## genfleet.toml
+## agent.toml
 
 ```toml
 [agent]
@@ -281,12 +349,14 @@ name = "support"                 # required
 kind = "code"                    # "declarative" | "code" | "native_sdk" (default "code")
 description = "Answers order questions"
 entry = "agent:build_agent"      # module:factory (default)
+model_choice = true              # the code reads its model id from AGENT_MODEL (default false)
+accepts = ["application/pdf", "image/*"]  # file types it reads from customers (default [], text only)
 
 [tools]
 "@acme/jira" = "*"               # slug = version spec; push pins version and digest
 ```
 
-`[mcps]` takes the same slug form. `load_agent_manifest(dir)` and `load_tool_manifest(dir)` validate a manifest offline and raise `ManifestError` with the file path.
+`model_choice = true` lets workspace owners and admins choose the agent's model; read it in `build_agent` with `os.environ.get("AGENT_MODEL") or <your default>`, and leave the key out if the code ignores it. `[agent] accepts` lists the MIME types (at most 20; `type/*`, `*/*`) of the customer files the agent reads; a workspace can turn on reading customers' files only when it lists one, so keep it in step with `Agent(accepts=...)`. It is a list, unlike the `[accepts.<key>]` hand-off tables, and parses to `AgentManifest.accepted_input_types`. `[mcps]` takes the same slug form. `[settings.<key>]` and `[connectors.<slot>]` declare what the installing workspace configures on the agent's page; read them with `genfleet.sdk.config` (`setting`, `is_set`, `connector`, `with_tenant_prompts`). `[sends.<key>]` and `[accepts.<key>]` declare hand-offs by `kind` (`lead.v1`); the workspace picks each destination, and the sender calls `await handoff("<key>", payload)` (`HandoffResult.outcome`: `delivered`, `not_delivered`, `nowhere`), checking `genfleet.sdk.handoffs.is_wired("<key>")` before collecting details or promising a follow-up. `[data]` (was `[content]`) says whether the agent needs workspace content. The file was `genfleet.toml` before 0.28.0 and that name is still read; a tool's manifest is still `genfleet.toml`. `load_agent_manifest(dir)` and `load_tool_manifest(dir)` validate a manifest offline and raise `ManifestError` with the file path.
 
 ## Key Rules
 
@@ -321,33 +391,45 @@ from genfleet.sdk import (
     AgentInput, AgentOutput, Message, ToolCall, ToolSchema, TokenUsage, TOOL_EVENT_KEY,
     # Parts and files
     Part, TextPart, ImagePart, AudioPart, VideoPart, FilePart, MediaPart, MAX_INLINE_BYTES,
-    part_for, UnsupportedInput, FileResolver, InMemoryFileResolver, read_part,
+    part_for, UnsupportedInput, FileResolver, PlatformFileResolver, InMemoryFileResolver, read_part,
     FileAccessError, FileNotFound, FileExpired, FileTooLarge, UnsupportedReference,
     # Tools
-    tool, ToolWrapper, ToolContext, ToolSecretError, tool_env_namespace,
+    tool, ToolWrapper, ToolContext, ToolLinks, ToolCache, normalise_link,
+    ToolSecretError, tool_env_namespace,
     load_tools, ToolResolver, LocalToolResolver, ToolResolutionError,
     # Audiences
     Caller, caller_of, is_hosted, may_offer, tool_audiences_of, Audience, EVERYONE, OPERATOR_ONLY,
     CALLER_METADATA_KEY, TOOL_AUDIENCES_METADATA_KEY,
-    # Memory, skills, state, channels
+    # Memory, skills, state
     Memory, Skill, SkillOption, discover_skills, load_skills,
-    StateStore, LocalStateStore, state_for, RunState, EffectState,
-    StateError, StateTooLarge, StateQuotaExceeded,
+    StateStore, LocalStateStore, PlatformStateStore, PlatformStateError, state_for,
+    RunState, EffectState, StateError, StateTooLarge, StateQuotaExceeded, StorageLimitExceeded,
+    # Channels, escalation, handoffs, connections
     send_message, send_message_tool, ChannelSendError,
+    escalate, escalate_tool, staff_directory, EscalationError, EscalationResult,
+    EscalationRecipient, StaffMember,
+    handoff, HandoffResult,
+    call_connection, ConnectionResponse, ConnectionCallError,
+    connector_tools, reply, reply_tool, ReplyResult, ConnectorToolError,
     # Config and audit
     ModelConfig, MemoryConfig, MCPConfig, AuditConfig, AuditEvent,
     # Manifests
     AgentManifest, ToolManifest, ToolRef, ConfigField, SecretField,
+    ContentSpec, ConnectorSlot, SettingSpec, SendSpec, AcceptSpec,
     ManifestError, load_agent_manifest, load_tool_manifest,
 )
 from genfleet.sdk.serve import create_app, serve    # [serve] extra
+from genfleet.sdk import knowledge, sheets          # company knowledge & calculation sheets
+from genfleet.sdk.views import Views, Viewer        # agent views
 ```
 
-`may_use` and `Caller.full_toolset` are deprecated and removed in 1.0. `PlatformStateStore` / `PlatformStateError` are also exported; you normally reach them through `state="platform"`.
+`may_use` and `Caller.full_toolset` are deprecated and removed in 1.0.
 
 ## Reference Files
 
-- `references/api.md` - field-level reference: Agent, config types, schemas, parts, tools, skills, state, manifests
+- `references/api.md` - field-level reference: Agent, config types, schemas, parts, tools, skills, state, manifests, escalation, connections
 - `references/serve.md` - A2A serve module: options, sessions, files on the wire, endpoints, error codes
+- `references/views.md` - Agent views: `agent.toml` declaration, `Views`/`Viewer`, editable content, CSP/opaque-origin rules, local dev server
+- `references/triggers.md` - Scheduled and event-driven work: operator-only trigger tools, idempotency ledger, external callers, background scope
 - `references/frameworks.md` - provider examples and LangChain / CrewAI via `AgentProtocol`
 - `references/raw-adapter.md` - RawAdapter (removed in 0.4.0), migration reference only

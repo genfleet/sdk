@@ -314,7 +314,7 @@ def discover():
 name = "acme-tickets"
 version = "1.0.0"
 requires-python = ">=3.12"
-dependencies = ["genfleet-sdk @ git+https://github.com/genfleet/sdk@dev"]
+dependencies = ["genfleet-sdk"]
 
 [project.entry-points."genfleet.tools"]
 acme_tickets = "local_provider:discover"

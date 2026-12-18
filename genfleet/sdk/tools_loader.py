@@ -272,9 +272,11 @@ def _import_from_directory(slug: str, directory: Path, entry: str) -> ModuleType
     # which is the common case — `gf tools push` archives the tool's own
     # directory, so `genfleet_tools/echo/__init__.py` arrives as `__init__.py`
     # at the root. Guarded on the directory name matching the last segment so
-    # this cannot quietly answer for a differently-named tool.
+    # this cannot quietly answer for a differently-named tool. The directory
+    # is named after the slug, which may have hyphens where a module name has
+    # underscores (`@genfleet/page-read`, entry `genfleet_tools.page_read`).
     root_init = directory / "__init__.py"
-    if directory.name == parts[-1] and root_init.is_file():
+    if directory.name.replace("-", "_") == parts[-1] and root_init.is_file():
         return _load_module(slug, root_init, directory)
     tried.append("__init__.py")
 
@@ -380,7 +382,7 @@ def load_tools(
     manifest: AgentManifest | None = None,
 ) -> list[Callable]:
     """
-    The tools named in an agent's `genfleet.toml`, ready to pass to `Agent`.
+    The tools named in an agent's `agent.toml`, ready to pass to `Agent`.
 
     Each comes back carrying its manifest slug (0.18), so the platform's
     per-tool audience can name it by slug: a plain callable as a fresh proxy

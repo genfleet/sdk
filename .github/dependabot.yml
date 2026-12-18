@@ -1,0 +1,20 @@
+# Dependency updates (GF-627, founder decision 2026-12-10).
+# Monthly, into dev, minor and patch versions grouped into one PR per
+# ecosystem. Major versions are not raised here: the monthly triage pass
+# handles them by hand (planning/vault/50-runbooks/dependency-updates.md).
+# Dependabot reads this file from the default branch only.
+version: 2
+updates:
+  - package-ecosystem: "uv"
+    directory: "/"
+    target-branch: "dev"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 5
+    groups:
+      uv-minor-and-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]

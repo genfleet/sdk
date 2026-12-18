@@ -63,15 +63,69 @@ from .confirmations import (
     _sensitive_flags_of,
 )
 from .files import FileAccessError, FileResolver, read_part
+from .platform_files import PlatformFileResolver
 from .parts import ImagePart, UnsupportedInput, looks_like, media_of, mime_patterns
 from .parts import accepts as _accepts
+from .connector_calls import ConnectorTool
+from .tool_turn import ToolTurn, links_in
+from .tool_turn import _current as _tool_turn_var
+from ._text_calls import could_be_tool_call_text, tool_calls_in_text
 from .protocol import ToolProtocol
 from .tool import ToolWrapper, wrap_tool
 from .skills import Skill, load_skills, pinned_revision
+from .storage_limit import StorageLimitExceeded
 
 log = logging.getLogger("genfleet.sdk.agent")
 SKILL_TOOL_NAME = "read_skill"
 SKILL_MEMORY_MARKER = "[skill body omitted; call read_skill again to use it]"
+
+#: What one turn may take in memory, in the bytes its text takes in the request:
+#: its tool results together, and its other messages together. A turn is saved
+#: in one request and the platform refuses one over 32 KB; what is left over is
+#: for tool-call arguments and the request's own fields, which are not cut.
+MEMORY_TOOL_RESULT_BUDGET = 20 * 1024
+MEMORY_TEXT_BUDGET = 8 * 1024
+#: Ends a text that was cut to fit, so a later turn's model knows it is partial.
+MEMORY_CUT_MARKER = "\n[cut for memory: first {kept} of {total} characters kept]"
+#: The marker when there is no room for the full one.
+MEMORY_SHORT_CUT_MARKER = "[cut]"
+
+
+def _encoded_size(text: str) -> int:
+    """The bytes ``text`` takes inside a JSON request (quotes not counted)."""
+    return len(json.dumps(text)) - 2
+
+
+def _cut_to(text: str, allowance: int) -> str:
+    """``text`` cut to at most ``allowance`` encoded bytes, marker included."""
+    for marker in (MEMORY_CUT_MARKER, MEMORY_SHORT_CUT_MARKER):
+        room = allowance - _encoded_size(marker.format(kept=len(text), total=len(text)))
+        if room < 0:
+            continue
+        kept = text
+        while kept and _encoded_size(kept) > room:
+            kept = kept[: min(len(kept) - 1, len(kept) * room // _encoded_size(kept))]
+        return kept + marker.format(kept=len(kept), total=len(text))
+    return ""
+
+
+def fit_texts(texts: list[str], budget: int) -> list[str]:
+    """``texts`` as they are saved to memory: unchanged when together they fit
+    ``budget`` encoded bytes, else the largest are cut (ending with
+    `MEMORY_CUT_MARKER`) so that together they do. A small text is never cut
+    to make room for a large one, and a cut text is never longer than it was."""
+    sizes = [_encoded_size(text) for text in texts]
+    if sum(sizes) <= budget:
+        return list(texts)
+    fitted = list(texts)
+    remaining, left = budget, len(texts)
+    for index in sorted(range(len(texts)), key=sizes.__getitem__):
+        share = remaining // left
+        if sizes[index] > share:
+            fitted[index] = _cut_to(texts[index], share)
+        remaining -= min(sizes[index], share)
+        left -= 1
+    return fitted
 
 #: Image types sent to a vision model as images; every provider takes these.
 MODEL_IMAGE_TYPES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
@@ -131,7 +185,9 @@ def _local_tools_of(
     """The agent's tools by name.
 
     Among functions a later one replaces an earlier one with the same name,
-    and a reserved name is a `ValueError`. Unwrapped ToolProtocol objects are
+    and a reserved name is a `ValueError`. A connector tool (one the platform
+    listed) never takes a name another tool has, in either order: it is
+    skipped with a warning naming both, and so is one with a reserved name. Unwrapped ToolProtocol objects are
     placed after every function: one never takes a name a function has (in
     either order) or an earlier object took, since dispatch goes by name and
     it would otherwise drop that tool's sensitive marking and audience. Like
@@ -146,11 +202,27 @@ def _local_tools_of(
             unwrapped.append((name, tool))
             continue
         reason = _reserved_name(name, skills_configured)
+        if isinstance(tool, ConnectorTool):
+            if reason:
+                log.warning("connector tool %r (%s) skipped: %s", name, tool.source, reason)
+            elif name in tools:
+                log.warning(
+                    "connector tool %r (%s) skipped: the agent already has a tool of that name (%s)",
+                    name, tool.source, _source_of(tools[name]),
+                )
+            else:
+                tools[name] = tool
+            continue
         if reason:
             raise ValueError(reason)
+        if isinstance(tools.get(name), ConnectorTool):
+            _warn_connector_shadowed(name, tools[name], "the agent's own tool")
         tools[name] = tool
     for name, tool in unwrapped:
-        if name in tools:
+        if isinstance(tools.get(name), ConnectorTool):
+            _warn_connector_shadowed(name, tools[name], "a tool object")
+            tools[name] = tool
+        elif name in tools:
             log.warning("tool %r skipped: the name is already taken by another tool", name)
         elif name.startswith("@"):
             log.warning("tool %r skipped: a tool name can't start with '@'", name)
@@ -159,6 +231,14 @@ def _local_tools_of(
         else:
             tools[name] = tool
     return tools
+
+
+def _source_of(tool: ToolProtocol) -> str:
+    return tool.source if isinstance(tool, ConnectorTool) else "the agent's own tool"
+
+
+def _warn_connector_shadowed(name: str, listed: ConnectorTool, own: str) -> None:
+    log.warning("connector tool %r (%s) skipped: %s has that name", name, listed.source, own)
 
 
 class _Marking(NamedTuple):
@@ -196,6 +276,12 @@ def _tool_call_to_dict(tc: ToolCall) -> dict:
     if tc.thought_signature:
         d["thought_signature"] = tc.thought_signature
     return d
+
+
+def _usage_field(tool_turn: ToolTurn) -> dict[str, Any]:
+    """``{"usage": ...}`` for a ``tool_result`` event when the call reported any."""
+    usage = tool_turn.take_usage()
+    return {"usage": usage} if usage is not None else {}
 
 
 def _tool_event(payload: dict[str, Any]) -> AgentOutput:
@@ -259,6 +345,13 @@ class Agent:
     ``memory`` may be left out: hosted on the platform the agent then gets
     the platform store anyway; on a laptop it runs without memory.
 
+    ``skills`` takes `Skill` objects and pinned repository sources
+    (``"owner/repo@<40-character commit>"`` or a local ``Path``). Each
+    repository source runs ``git`` synchronously here, in ``__init__`` (up to
+    a few minutes for a slow fetch), so construct the agent before an event
+    loop starts or through ``asyncio.to_thread``; or load the `Skill` objects
+    at build time with `load_skills` and pass those.
+
     ``max_history_turns`` caps how many past turns go to the model. A turn is
     a user message and everything up to the next one, so a tool call is never
     sent without its result. Memory still stores every turn; ``None`` (the
@@ -299,7 +392,9 @@ class Agent:
         # A `serve(accepted_input_types=…)` override doesn't change this: it
         # rides on each turn it admits (`AgentInput._served_input_types`).
         self.accepted_input_types: tuple[str, ...] = mime_patterns(accepts)
-        self._files = files
+        # A reference to a file a customer sent is read through the platform's
+        # resolver when the platform configured one and none was given.
+        self._files = files if files is not None else PlatformFileResolver.from_env()
         if max_images_per_turn < 0 or max_image_bytes_per_turn < 0:
             raise ValueError("image limits must not be negative")
         self._max_images_per_turn = max_images_per_turn
@@ -445,6 +540,11 @@ class Agent:
             # approved call (signed by the engine) runs first, exactly once.
             sensitive = self._sensitive_tools(_sensitive_flags_of(input.metadata))
             peer_turn = _is_peer_turn(input.metadata)
+            # The links a fetching tool may open on this turn: the person's
+            # own. Another agent's message is model-written, so it adds none.
+            tool_turn = ToolTurn()
+            if not peer_turn:
+                tool_turn.add_links(links_in(input.message))
             requests: list[dict[str, Any]] = []
             new_messages: list[dict] = []
             approved_result: ApprovedCallResult | None = None
@@ -465,12 +565,12 @@ class Agent:
                     # Only the tool's own exception is contained: one from the
                     # audit sink after the tool ran must not report "failed".
                     result, ok = await self._audited_dispatch(
-                        tc, offered, input, invocation_id, session_id, contain_tool_errors=True
+                        tc, offered, input, invocation_id, session_id, contain_tool_errors=True, tool_turn=tool_turn
                     )
                     approved_result = "ran" if ok else "failed"
                     new_messages.append({"role": "assistant", "content": "", "tool_calls": [_tool_call_to_dict(tc)]})
                     new_messages.append({"role": "tool", "tool_call_id": tc.id, "content": result})
-                    yield _tool_event({"type": "tool_result", "id": tc.id, "name": tc.name, "ok": ok, "output": self._public_tool_result(tc.name, result, ok)})
+                    yield _tool_event({"type": "tool_result", "id": tc.id, "name": tc.name, "ok": ok, "output": self._public_tool_result(tc.name, result, ok), **_usage_field(tool_turn)})
                     messages[0]["content"] += "\n\n" + _approved_call_note(name, ok)
 
             # Agentic loop
@@ -492,6 +592,12 @@ class Agent:
                 llm_start = time.monotonic()
                 last_token_usage: TokenUsage | None = None
                 response_content_parts: list[str] = []
+                # A reply that opens like JSON or a code fence may be a tool
+                # call written as text: its chunks are held until the reply is
+                # complete, so the call never reaches the person as a reply.
+                # Any other reply streams as it comes.
+                holding: bool | None = None
+                held: list[AgentOutput] = []
 
                 # The model client reads this turn's metadata through
                 # `current_turn()`, set only while it runs (never across a yield).
@@ -508,9 +614,25 @@ class Agent:
                         # loop may still have a tool round to run, and a consumer
                         # stops reading at the first ``done`` it sees. Only the
                         # yield at the bottom of the loop ends the turn.
-                        yield chunk.model_copy(update={"done": False}) if chunk.done else chunk
+                        held.append(chunk.model_copy(update={"done": False}) if chunk.done else chunk)
+                        if holding is None and "".join(response_content_parts).strip():
+                            holding = could_be_tool_call_text("".join(response_content_parts))
+                        if holding is False:
+                            for out in held:
+                                yield out
+                            held.clear()
                     if chunk.done:
                         break
+
+                if not tool_calls_batch and holding:
+                    written = tool_calls_in_text("".join(response_content_parts), offered)
+                    if written:
+                        # Run exactly as structured calls: same audiences,
+                        # approvals and dispatch. The text was the call, not a reply.
+                        log.info("model wrote %d tool call(s) as text; running them as tool calls", len(written))
+                        tool_calls_batch, response_content_parts, held = written, [], []
+                for out in held:
+                    yield out
 
                 llm_latency = (time.monotonic() - llm_start) * 1000
 
@@ -544,7 +666,7 @@ class Agent:
                     # stops reading at ``done`` — ``serve`` breaks out of the
                     # ``async for`` — which closes this generator at the yield
                     # below, so anything after it never runs.
-                    await _turn.call_within(input.metadata, self._persist_turn(
+                    await _turn.call_within(input.metadata, self._persist_turn_or_log(
                         session_id, input, turn_text, history, new_messages, invocation_id
                     ))
                     # Same reason as the persist: after the ``done`` yield this
@@ -599,7 +721,7 @@ class Agent:
                             requests.append({"tool": self._key_of(tc.name), "arguments": tc.arguments})
                             result, ok, status = _PENDING_RESULT, False, "pending"
                     else:
-                        result, ok = await self._audited_dispatch(tc, offered, input, invocation_id, session_id, allowed_skills=set(allowed_skills))
+                        result, ok = await self._audited_dispatch(tc, offered, input, invocation_id, session_id, allowed_skills=set(allowed_skills), tool_turn=tool_turn)
 
                     new_messages.append({
                         "role": "tool",
@@ -613,6 +735,7 @@ class Agent:
                         "ok": ok,
                         "output": self._public_tool_result(tc.name, result, ok),
                         **({"status": status} if status else {}),
+                        **_usage_field(tool_turn),
                     })
 
         except Exception as exc:
@@ -646,6 +769,20 @@ class Agent:
             return await load_recent(self._memory, session_id, turns)
         return await self._memory.load(session_id)
 
+    async def _persist_turn_or_log(self, *turn: Any) -> None:
+        """`_persist_turn`, but a memory that fails does not fail the turn: the
+        reply is already written, so the person gets it and the turn is missing
+        from the thread's history. Logged by error type only (a memory's
+        message may quote the turn). A workspace at its storage limit still
+        fails the turn: nothing can be saved until space is freed, and that
+        must not go unnoticed."""
+        try:
+            await self._persist_turn(*turn)
+        except StorageLimitExceeded:
+            raise
+        except Exception as exc:  # noqa: BLE001 - any memory backend, any failure
+            log.error("this turn was not saved to memory (%s); its reply is still sent", type(exc).__name__)
+
     async def _persist_turn(
         self,
         session_id: str,
@@ -669,6 +806,10 @@ class Agent:
             for tool_call in message.get("tool_calls", [])
             if tool_call["function"]["name"] == SKILL_TOOL_NAME
         }
+        tool_results = iter(fit_texts([
+            SKILL_MEMORY_MARKER if m.get("tool_call_id") in skill_call_ids else m.get("content", "") or ""
+            for m in new_messages if m["role"] == "tool"
+        ], MEMORY_TOOL_RESULT_BUDGET))
         for m in new_messages:
             if m["role"] == "assistant":
                 turn.append(Message(
@@ -687,9 +828,12 @@ class Agent:
             elif m["role"] == "tool":
                 turn.append(Message(
                     role="tool",
-                    content=SKILL_MEMORY_MARKER if m.get("tool_call_id") in skill_call_ids else m.get("content", "") or "",
+                    content=next(tool_results),
                     tool_call_id=m.get("tool_call_id"),
                 ))
+        spoken = [m for m in turn if m.role != "tool"]
+        for message, content in zip(spoken, fit_texts([m.content or "" for m in spoken], MEMORY_TEXT_BUDGET)):
+            message.content = content
         if isinstance(self._memory, AppendableMemory):
             # One turn, not the whole thread: the store already holds
             # what ``load`` returned. ``subject`` and the session's
@@ -828,6 +972,7 @@ class Agent:
         *,
         contain_tool_errors: bool = False,
         allowed_skills: set[str] | None = None,
+        tool_turn: ToolTurn | None = None,
     ) -> tuple[str, bool]:
         """One tool call, inside the turn, with its ``tool.call`` / ``tool.result`` audit events.
 
@@ -843,6 +988,8 @@ class Agent:
                 data={"tool_name": tc.name, "arguments": auditor.truncate(str(tc.arguments))},
             )
         tool_start = time.monotonic()
+        # The call's links and usage (`tool_turn`), visible only while it runs.
+        scope = _tool_turn_var.set(tool_turn)
         try:
             result, ok = await _turn.call_within(input.metadata, self._dispatch_tool(tc, offered, allowed_skills))
         except Exception as exc:
@@ -850,6 +997,8 @@ class Agent:
                 raise
             log.exception("tool %s failed", tc.name)
             result, ok = f"Error: the approved action failed ({type(exc).__name__}).", False
+        finally:
+            _tool_turn_var.reset(scope)
         if auditor:
             await auditor.emit(
                 "tool.result",
@@ -890,7 +1039,10 @@ class Agent:
         if tc.name == SKILL_TOOL_NAME and self._skills:
             return self._read_skill(tc, allowed_skills)
         if tc.name in self._local_tools:
-            return await self._local_tools[tc.name].call(tc), True
+            local = self._local_tools[tc.name]
+            if isinstance(local, ConnectorTool):
+                return await local.call_reporting(tc)
+            return await local.call(tc), True
         if tc.name in self._mcp_tools:
             return await self._call_mcp_tool(tc)
         return f"Error: tool '{tc.name}' not found", False
@@ -903,7 +1055,11 @@ class Agent:
                 # so it gives way to an MCP tool of the same name, which keeps
                 # its config's `sensitive_tools` and `customer_safe_tools`.
                 for name in [n for n in tools if n in self._local_tools]:
-                    if not isinstance(self._local_tools[name], ToolWrapper):
+                    local = self._local_tools[name]
+                    if isinstance(local, ConnectorTool):
+                        _warn_connector_shadowed(name, local, "an MCP tool")
+                        del self._local_tools[name]
+                    elif not isinstance(local, ToolWrapper):
                         log.warning("tool %r skipped: the name is taken by an MCP tool", name)
                         del self._local_tools[name]
                 # An MCP server names its own tools. One that reuses a local
@@ -912,10 +1068,12 @@ class Agent:
                 for name in [n for n in tools if n in self._local_tools or n in self._mcp_tools or (self._skills and n == SKILL_TOOL_NAME)]:
                     log.warning("MCP tool %r skipped: the name is already taken by another tool", name)
                     del tools[name]
-                # A name starting with `@` is a slug key's form:
-                # an MCP tool can't take one and borrow a manifest tool's settings.
+                # A name starting with `@` is a slug key's form: an MCP tool
+                # can't take one and borrow a manifest tool's settings. A
+                # `skill:` name is reserved for skill audiences.
                 for name in [n for n in tools if n.startswith(("@", "skill:"))]:
-                    log.warning("MCP tool %r skipped: a tool name can't start with '@'", name)
+                    reason = _reserved_name(name, False) or "a tool name can't start with '@'"
+                    log.warning("MCP tool %r skipped: %s", name, reason)
                     del tools[name]
                 self._mcp_tools.update(tools)
             except Exception:

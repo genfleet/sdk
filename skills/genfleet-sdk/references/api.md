@@ -86,10 +86,10 @@ Uses explicit `provider/model-name` format:
 
 | Provider prefix | Provider | Install |
 |--------|----------|---------|
-| `openai/` | OpenAI (+ any compatible endpoint) | `pip install 'genfleet-sdk[openai] @ git+https://github.com/genfleet/sdk@dev'` |
-| `anthropic/` | Anthropic | `pip install 'genfleet-sdk[anthropic] @ git+https://github.com/genfleet/sdk@dev'` |
-| `gemini/` | Google Gemini | `pip install 'genfleet-sdk[gemini] @ git+https://github.com/genfleet/sdk@dev'` |
-| `openrouter/<vendor>/<model>` | OpenRouter gateway, any vendor, one key | `pip install 'genfleet-sdk[openai] @ git+https://github.com/genfleet/sdk@dev'` |
+| `openai/` | OpenAI (+ any compatible endpoint) | `pip install 'genfleet-sdk[openai]'` |
+| `anthropic/` | Anthropic | `pip install 'genfleet-sdk[anthropic]'` |
+| `gemini/` | Google Gemini | `pip install 'genfleet-sdk[gemini]'` |
+| `openrouter/<vendor>/<model>` | OpenRouter, any vendor, one key | `pip install 'genfleet-sdk[openai]'` |
 
 ### MemoryConfig
 
@@ -101,7 +101,7 @@ class MemoryConfig(TypedDict, total=False):
     password:   str
 ```
 
-`{"type": "platform"}` equals `memory="platform"`. Redis needs `pip install 'genfleet-sdk[memory] @ git+https://github.com/genfleet/sdk@dev'`; its key pattern is `genfleet:session:{session_id}:history` with a 24h TTL.
+`{"type": "platform"}` equals `memory="platform"`. Redis needs `pip install 'genfleet-sdk[memory]'`; its key pattern is `genfleet:session:{session_id}:history` with a 24h TTL.
 
 Memory is keyed by `input.metadata["session_id"]`; a turn without one gets a per-request UUID (stateless). How `serve` fills `session_id` is in `serve.md` under "Sessions". `metadata["genfleet.memory"] == "off"` makes the Agent neither load nor save for that turn. On an append-capable store (the platform store, or a custom `Memory` with `append`) a retried turn is stored twice unless the request metadata names it with `turn_id`, `request_id` or `message_id`, which becomes the idempotency key. Redis rewrites the whole thread on each save, so a retry does not duplicate. The platform store also has `agent.memory.search(subject, query)` and `agent.memory.purge(subject)`.
 
@@ -135,7 +135,7 @@ class MCPSseConfig(TypedDict):
 MCPConfig = MCPStdioConfig | MCPSseConfig
 ```
 
-Requires `pip install 'genfleet-sdk[mcp] @ git+https://github.com/genfleet/sdk@dev'`. Unlisted MCP tools are operator-only. There is no customer-only form in the config; the platform's per-tool setting can make one.
+Requires `pip install 'genfleet-sdk[mcp]'`. Unlisted MCP tools are operator-only. There is no customer-only form in the config; the platform's per-tool setting can make one.
 
 ### AuditConfig
 
@@ -340,7 +340,7 @@ Declared in the tool's `genfleet.toml` with `[config.<name>]` and `[secrets.<nam
 load_tools(directory=None, *, resolver=None, manifest=None) -> list[Callable]
 ```
 
-Returns the tools named in `[tools]` of the agent's `genfleet.toml`, each carrying its manifest slug. The manifest comes from `manifest=`, else the agent root the runtime sets, else `directory`, else the working directory. Locally, tools resolve from installed packages advertising the `genfleet.tools` entry-point group (`LocalToolResolver`); a missing one raises `ToolResolutionError`. `[mcps]` entries are not included: they go to `Agent(mcps=...)`.
+Returns the tools named in `[tools]` of the agent's `agent.toml`, each carrying its manifest slug. The manifest comes from `manifest=`, else the agent root the runtime sets, else `directory`, else the working directory. Locally, tools resolve from installed packages advertising the `genfleet.tools` entry-point group (`LocalToolResolver`); a missing one raises `ToolResolutionError`. `[mcps]` entries are not included: they go to `Agent(mcps=...)`.
 
 The runtime also hands the agent factory `remote_tools` (other agents and remote tool servers it discovered). Merge them:
 
@@ -392,28 +392,96 @@ Separate from conversation memory. `StateStore` is an async protocol; `LocalStat
 | `claim_effect(run_id, effect_id, *, agent, owner)` | Record intent before an external side effect; returns `EffectState` with a stable `idempotency_key`; a second claim is rejected |
 | `complete_effect(run_id, effect_id, *, agent, owner, result)` / `get_effect(...)` | Record or read the outcome; a `claimed` effect after a crash means the remote outcome is uncertain |
 
-- Writes need the last returned `version`. State and result payloads are capped at 64 KiB (`StateTooLarge`); `StateQuotaExceeded` for a hosted quota; all are `StateError`. A hosted failure is also a `PlatformStateError` with the HTTP `status` (0 when unreachable).
+- Writes need the last returned `version`. State and result payloads are capped at 64 KiB (`StateTooLarge`); `StateQuotaExceeded` for a hosted quota; all are `StateError`. A hosted failure is also a `PlatformStateError` with the HTTP `status` (0 when unreachable). When the workspace reaches its storage limit (HTTP 402), both hosted memory and state writes raise `StorageLimitExceeded` (subclasses `PlatformStateError` and `PlatformMemoryError`; attributes `limit_bytes`, `current`, `required_bytes`, `categories`; never retried).
 - Locally `agent` and `owner` are yours: use a stable agent id and the verified caller id (`caller_of(input.metadata).id`). Hosted, the platform stamps the scope itself, `owner` is ignored, and a store holds one `agent` value. Never take the owner from an unverified payload.
 - **Pause is not an approval.** Whoever holds the resume token in the same owner scope can resume, including the requester. Human approval of an action is `sensitive=True` on a tool.
 
 ---
 
-## Channels
+## Platform file resolver & customer files
+
+```python
+class PlatformFileResolver:
+    def __init__(self, url: str, token: str) -> None: ...
+    @classmethod
+    def from_env(cls) -> PlatformFileResolver | None: ...
+    def handles(self, uri: str) -> bool: ...          # "genfleet-file:" references
+    async def read(self, uri: str, *, max_bytes: int, metadata: Mapping[str, Any] = ...) -> bytes: ...
+
+# genfleet.sdk.platform_files:
+async def customer_files() -> list[CustomerFile]: ...  # CustomerFile(uri, name, mime_type, size, received_at)
+async def read_customer_file(uri: str, *, max_bytes: int = ...) -> bytes: ...
+```
+
+`Agent` selects `PlatformFileResolver` automatically on the platform when no `files=` resolver is passed. `customer_files()` returns the files the current conversation's customer has sent (newest first, up to 50); outside a customer turn or without permission, it returns `[]`.
+
+---
+
+## Tool links & cache
+
+```python
+class ToolLinks:
+    def allowed(self, url: str) -> str | None: ...   # normalised URL if allowed this turn, else None
+    def add(self, urls: Iterable[str]) -> int: ...   # trust links from a search tool result (max 200/turn)
+
+def normalise_link(url: str) -> str | None: ...      # canonical http/https form, or None if refused
+
+class ToolCache:
+    async def get(self, key: str) -> Any: ...        # None on miss or local; never raises
+    async def put(self, key: str, value: Any, ttl_seconds: int) -> bool: ...  # JSON <= 256 KB
+```
+
+Accessed on `ToolContext` as `ctx.links` and `ctx.cache`.
+
+---
+
+## Channels, escalation, handoffs & connections
 
 ```python
 async def send_message(to: str, text: str | None = None, *, template: str | None = None,
                        params: list[str] | None = None, language: str = "en") -> dict
 send_message_tool   # the same as a ToolWrapper for the model; failures return as text
 class ChannelSendError(RuntimeError): status: int; code: str | None; delivery_unknown: bool
+
+# Escalation
+async def escalate(to: Sequence[str], text: str, *, session: str | None = None) -> EscalationResult
+escalate_tool       # model-facing tool (operators & customers; fixed string responses)
+async def staff_directory() -> list[StaffMember]     # StaffMember(name, role, is_default)
+class EscalationResult: outcome: Literal["sent", "unknown", "not_sent"]; recipients: tuple[EscalationRecipient, ...]; sent: bool
+class EscalationRecipient: name: str; outcome: str
+class EscalationError(ChannelSendError): ...
+
+# Handoffs
+async def handoff(key: str, payload: dict[str, Any]) -> HandoffResult   # outcome: "delivered" | "not_delivered" | "nowhere"
+
+# Custom API connections
+async def call_connection(name: str, method: str, path: str, body: Any = None, *, idempotency_key: str | None = None, timeout: float = 30.0) -> ConnectionResponse
+class ConnectionResponse: status: int; ok: bool; headers: Mapping[str, str]; body: bytes; def json(self) -> Any: ...
+class ConnectionCallError(RuntimeError): code: str | None; status: int; may_have_reached_api: bool
 ```
 
 Pass exactly one of `text` or `template` (else `ValueError`). `to` is `"<channel>:<address>"`, e.g. `"whatsapp:201001234567"`; replying to the current contact is `send_message(input.metadata["session_id"], ...)`. Free text reaches only a contact who wrote in the last 24 hours; a template reaches anyone the binding may contact. Returns `{"sent": True, "messageIds": [...]}`. `ChannelSendError.code` values: `outside_window` (send a template instead), `cold_send_disabled`, `no_binding`, `invalid_request`, `send_rejected`, `not_in_sandbox` (the agent is not hosted); `None` for anything else. A coded refusal means nothing was sent; with no code, `delivery_unknown` is true unless the status was a 4xx. `send_message_tool` is operator-only by default (like any unmarked tool).
+
+### Connector tools and reply
+
+```python
+def connector_tools(slot: str | None = None) -> list[ToolWrapper]   # also genfleet.sdk.config.connector_tools
+def reply_tool() -> ToolWrapper | None
+async def reply(text: str, quote: str | None = None) -> ReplyResult
+class ReplyResult: message_ids: tuple[str, ...]; quoted: bool | None
+class ConnectorToolError(ChannelSendError): tool: str | None; outcome_unknown: bool; retryable: bool
+# genfleet.sdk.connector_calls: REFUSAL_CODES, UNKNOWN_OUTCOME_CODES, RETRYABLE_CODES, LOCAL_CODES
+# genfleet.sdk.config: ConnectorToolSpec(name, tool, description, input_schema, definition_hash),
+#   ConnectorBinding.tools, ConnectionGrant(provider, slot, tools), AgentConfig.connections, AgentConfig.channels
+```
+
+`connector_tools()` gives the verified tools of every connection the workspace lets the agent use (or one slot's), named `<connection>__<tool>` exactly as listed; empty locally or on an older platform. `reply_tool()` is `None` unless the agent is connected to a channel. The tools answer the model in text and never raise: an API answer as JSON, a refusal as `"<code>: <message>"`, an unknown outcome (`backend_timeout`, `backend_error`, no answer) as "may already have completed; do not call it again in this turn; tell the person what you tried". Only `backend_unreachable` is retried. Local codes: `not_in_sandbox`, `no_turn` (outside a running turn; nothing sent), `tool_not_listed`, `not_configured` (HTTP 503). A refused or uncertain call is a failed tool result (`ok: false`). The agent's own tool of the same name always wins over a listed one (warning logged).
 
 ---
 
 ## Manifests
 
-`genfleet.toml` next to the agent. Validate offline with `load_agent_manifest(dir)` / `load_tool_manifest(dir)`; problems raise `ManifestError` with the file path.
+`agent.toml` next to the agent (`genfleet.toml` before 0.28.0, still read; a tool's manifest is still `genfleet.toml`). Validate offline with `load_agent_manifest(dir)` / `load_tool_manifest(dir)`; problems raise `ManifestError` with the file path.
 
 ```toml
 [agent]
@@ -435,9 +503,18 @@ data = ["knowledge.json", "flows/**"]  # globs of files the code reads by path
 
 Content: `genfleet.sdk.content.loaded_files(root=None, *, exclude=())` returns the workspace's loaded text files as sorted `LoadedFile(path, text)` from `root`, else `$CONTENT_DIR`, else `/content` (a named folder that is missing raises); `loaded_prompt(...)` joins them under `--- path ---` headers. `data` files are never returned. Without the platform's modes file every text file counts as loaded, so for local runs pass `exclude=` your `data` globs (a list). NFC paths; a file over 4 MiB is skipped, and reading stops before 8 MiB in all (a prefix of the sorted eligible files), with a warning. Globs: `*` within a name, `?` one character, `**` any folders; relative, `/`-separated, no brackets or braces. A malformed modes file or a path outside the folder raises `ContentError`.
 
+Company knowledge: `genfleet.sdk.knowledge` reads the company files a workspace gave the agent, by path. `list(folder="")` returns sorted paths relative to the knowledge root, subfolders included (a missing folder is `[]`); `exists(path)` is true for a file only; `read_text(path)` returns UTF-8 text (a BOM is dropped) and `read_bytes(path)` any file, up to 32 MiB. An agent with no knowledge reads an empty tree: `[]`, `False`, and `KnowledgeNotFound` on a read. Paths are relative, `/`-separated, NFC, at most 1,024 bytes, and case-sensitive on the platform (a local macOS or Windows folder may ignore case, so use the paths `list()` returns); an absolute path, `..`, a backslash, a control character, a hidden name, a symlink or anything outside the folder raises `KnowledgeError` (`KnowledgeNotFound` is a subclass). Read-only, no search. Locally, set `KNOWLEDGE_DIR` to a folder.
+
 `push` resolves each spec to a version and digest recorded in the published artifact; nobody types a hash. `AgentManifest.is_fully_pinned` says whether every dependency is resolved.
 
 A tool's manifest has `[tool]` (`slug`, `version`, `kind` = `cli | http | mcp_stdio | mcp_http`, `description`, `entry`, `sensitive`), `[config.<name>]` (`type` string/number/boolean, `required`, `description`, `default`) and `[secrets.<name>]` (`description`, `required`). Secrets are declared by name only; a `value` key is rejected, because manifests are committed and published.
+
+Typed manifest spec models exported from `genfleet.sdk`:
+- `ContentSpec` (`[data]` / `[content]`: `required`, `data` globs)
+- `ConnectorSlot` (`[connectors.<slot>]`: `provider`, `required`, `description`)
+- `SettingSpec` (`[settings.<key>]`: `type`, `required`, `default`, `description`, `options`)
+- `SendSpec` (`[sends.<key>]`: `kind`, `description`)
+- `AcceptSpec` (`[accepts.<key>]`: `kind`, `description`)
 
 ---
 
@@ -450,7 +527,7 @@ A tool's manifest has `[tool]` (`slug`, `version`, `kind` = `cli | http | mcp_st
 
 ## Serve Module
 
-Exported from `genfleet.sdk.serve`. Requires `pip install 'genfleet-sdk[serve] @ git+https://github.com/genfleet/sdk@dev'`.
+Exported from `genfleet.sdk.serve`. Requires `pip install 'genfleet-sdk[serve]'`.
 
 ```python
 def serve(agent, *, name="agent", description="", host="0.0.0.0", port=8000,

@@ -7,7 +7,7 @@ The serve module (`genfleet.sdk.serve`) exposes any `AgentProtocol` as an A2A-co
 Install the `[serve]` extra:
 
 ```bash
-pip install "genfleet-sdk[serve] @ git+https://github.com/genfleet/sdk@dev"
+pip install "genfleet-sdk[serve]"
 ```
 
 This adds: `fastapi>=0.115`, `uvicorn[standard]>=0.34`, `sse-starlette>=2.0`.
@@ -132,7 +132,7 @@ Collects the full agent output and returns a completed task.
 
 #### Sessions
 
-`contextId` becomes `AgentInput.metadata["session_id"]`, over any `session_id` in the request `metadata` (which is used only when there is no `contextId`, so a gateway in front can scope `contextId` per caller and metadata cannot route around it). `Agent` memory is keyed by `session_id`; without one each request is stateless. The 0.x `params.sessionId` is honoured only when metadata has no `session_id`.
+`contextId` becomes `AgentInput.metadata["session_id"]`, over any `session_id` in the request `metadata` (which is used only when there is no `contextId`, so a proxy in front can scope `contextId` per caller and metadata cannot route around it). `Agent` memory is keyed by `session_id`; without one each request is stateless. The 0.x `params.sessionId` is honoured only when metadata has no `session_id`.
 
 A message may carry text, files, or both; a file-only request is a turn with an empty `message`. A part that is neither text nor a recognisable file or data part is `-32602`.
 

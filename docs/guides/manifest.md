@@ -1,14 +1,15 @@
-# `genfleet.toml` reference
+# `agent.toml` and tool manifest reference
 
-Every agent and every marketplace tool has a `genfleet.toml`. An agent's
-manifest says what the agent is and which tools it depends on. A tool's
+Every agent has an `agent.toml` and every marketplace tool has a
+`genfleet.toml`. An agent's manifest says what the agent is, which tools it
+depends on, and what the workspace that installs it can configure. A tool's
 manifest says what the tool is and which settings and credentials it needs to
 run. The SDK parses both, so you can check a manifest offline:
 
 ```python
 from genfleet.sdk import load_agent_manifest, load_tool_manifest
 
-agent = load_agent_manifest("support_agent")   # the directory holding genfleet.toml
+agent = load_agent_manifest("support_agent")   # the directory holding agent.toml
 tool = load_tool_manifest("acme-tickets")
 ```
 
@@ -22,7 +23,7 @@ check those yourself.
 
 ## Agent manifest
 
-The agent's `genfleet.toml` sits inside the agent's Python package, next to
+The agent's `agent.toml` sits inside the agent's Python package, next to
 the module that holds `build_agent`:
 
 ```text
@@ -30,7 +31,7 @@ support-agent/
   pyproject.toml
   support_agent/
     __init__.py
-    genfleet.toml
+    agent.toml
     agent.py
 ```
 
@@ -48,6 +49,12 @@ entry = "support_agent.agent:build_agent"
 "@acme/files" = { spec = "*" }
 ```
 
+**The old name.** Before 0.28.0 the agent's manifest was also called
+`genfleet.toml`. That name is still read, so an existing agent keeps working.
+Rename the file when you next touch it: `git mv genfleet.toml agent.toml`. A
+directory holding both is an error. `agent.toml` needs `gf` 0.7.0 or later to
+push.
+
 ### `[agent]`
 
 | Key | Required | Default | Meaning |
@@ -56,6 +63,8 @@ entry = "support_agent.agent:build_agent"
 | `kind` | no | `"code"` | One of `"code"`, `"declarative"`, `"native_sdk"`. See below. |
 | `description` | no | `""` | A one-line description. `gf agents push --create` uses it as the agent's description. |
 | `entry` | no | `"agent:build_agent"` | `module:callable` for the agent factory. See the [agent factory guide](agent-factory.md). |
+| `model_choice` | no | `false` | `true` when the agent reads its model id from the `AGENT_MODEL` environment variable. Workspace owners and admins can then choose its model on the agent's page. See below. |
+| `accepts` | no | `[]` | The file types the agent reads besides text, as MIME types: `["application/pdf", "image/*"]`. See below. |
 
 **`kind`.** The parser accepts exactly these three values and rejects any
 other. It doesn't attach behaviour to them. An agent written as a Python
@@ -70,10 +79,57 @@ in the [README](../../README.md#operators-and-customers).
 The SDK parser still accepts an `audiences` key for compatibility, but the
 platform doesn't use it, so set who an agent serves in the dashboard.
 
-### `[content]`
+**Letting the workspace choose the model.** Read the model id from
+`AGENT_MODEL` when the agent is built, with your own default when it is unset,
+and set `model_choice = true`:
+
+```python
+import os
+
+DEFAULT_MODEL = "your-default-model"
+
+def build_agent():
+    return Agent(
+        role="Support",
+        model={"model": os.environ.get("AGENT_MODEL") or DEFAULT_MODEL},
+    )
+```
 
 ```toml
-[content]
+[agent]
+name = "support"
+model_choice = true
+```
+
+The workspace picks from the models the platform offers, and the agent
+restarts on its new model. With no choice, `AGENT_MODEL` is unset and your
+default applies. Leave `model_choice` out when the code ignores `AGENT_MODEL`:
+the page then shows no model picker, since a choice would change nothing.
+
+**Files from customers.** List the file types the agent reads in `accepts`:
+
+```toml
+[agent]
+name = "intake"
+accepts = ["application/pdf", "image/*"]
+```
+
+Each entry is a MIME type, `type/*`, or `*/*` (a bare `*` means `*/*`).
+Entries are lowercased and duplicates dropped; at most 20. Leave it out, or
+write `[]`, and the agent reads text only. A workspace can let the agent read
+the files its customers send only when this lists at least one type, and only
+files of these types are kept for it. It is read from the manifest, so declare
+the same types to `Agent(accepts=...)` in your code, which decides what a turn
+may carry. The parsed list is `AgentManifest.accepted_input_types`.
+
+`accepts` inside `[agent]` is a list. The `[accepts.<key>]` tables further
+down are hand-offs, a different thing; a table written as `[agent] accepts`
+is an error that tells you to move it to the top level.
+
+### `[data]`
+
+```toml
+[data]
 required = true
 data = ["knowledge.json", "flows/**"]
 ```
@@ -86,8 +142,10 @@ data = ["knowledge.json", "flows/**"]
 Use it for a generic agent whose business comes from its installer: a persona,
 knowledge, rules. With `required = true` the platform doesn't serve the agent
 until that content is in place. `required` must be `true` or `false` (not a
-string), and any other key in `[content]` is an error, which also means an SDK
-release that adds a key is needed before a manifest can use it.
+string), and any other key in `[data]` is an error, which also means an SDK
+release that adds a key is needed before a manifest can use it. The table was
+called `[content]` before 0.28.0; that name is still read, but not together
+with `[data]`.
 
 **Data files.** The workspace chooses, per file, whether it is *loaded* (meant
 to go into the agent's context whole) or *retrieved* (searched when needed,
@@ -128,6 +186,219 @@ loaded files past 8 MiB together, so you always get a prefix of the sorted
 eligible files (skipped files can sit in between); both caps are far above
 what fits in an agent's context.
 
+### `[settings.<key>]`
+
+Values the installing workspace sets on the agent's page, in a form built
+from these tables. Use them for anything the workspace decides and your code
+branches on: where leads go, a time window, a mapping between their names and
+yours.
+
+```toml
+[settings.lead_sink]
+type = "enum"
+options = ["erp", "views"]
+default = "views"
+label = "Where leads go"
+group = "Leads"
+
+[settings.open_lead_window_days]
+type = "integer"
+min = 0
+max = 365
+default = 30
+
+[settings.source_map]
+type = "map"
+description = "Channel name to the lead source in your system."
+```
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `type` | `"string"` | `"string"` (one line, 500 characters), `"text"` (20,000), `"integer"`, `"number"`, `"boolean"`, `"enum"`, `"list"` (of strings), `"map"` (string to string) or `"contacts"`. A list or map holds at most 200 entries. |
+| `label` | `""` | The field's label, at most 60 characters. The key is shown when left out. |
+| `description` | `""` | Help text under the field, at most 300 characters. |
+| `group` | `""` | A heading that settings with the same group share. |
+| `required` | `false` | The agent's page marks the agent as needing setup until it has a value. |
+| `hidden` | `false` | `true` keeps the setting readable by the agent but leaves it off the agent's page. Use it for a setting you have moved elsewhere, so a value a workspace saved earlier still applies. Not with `required`. |
+| `default` | none | The value in effect until the workspace saves one. It must fit the type. |
+| `options` | | The choices of an `enum`: 1 to 50 distinct strings. Only for `enum`. |
+| `min`, `max` | none | Bounds of an `integer` or `number`. |
+
+A `contacts` setting is for people to alert. Its value is a list of up to 5
+distinct strings, each `default`, `role:<role>` (a lowercase role name) or a
+contact's name (1 to 80 characters, no leading or trailing space, no comma). The
+agent's page shows a picker of the workspace's escalation contacts, and the
+agent reads the value with `setting()` as a list of strings it can pass to
+`escalate(to=...)`. It takes no `options`, `min` or `max`; a `default` must be
+a valid value.
+
+The key is 1 to 32 lowercase letters, digits or `_`, starting with a letter;
+at most 40 settings. Any other key in the table is an error.
+
+**A setting never holds a credential.** There is no secret type. Use a
+connector for an API you call, or a tool's `[secrets]`.
+
+Read them with `genfleet.sdk.config`:
+
+```python
+from genfleet.sdk.config import is_set, setting
+
+sink = setting("lead_sink")                 # the saved value, else the manifest default
+days = setting("open_lead_window_days", 30)  # ... else this default
+if is_set("source_map"):                    # True only when the workspace saved one
+    ...
+```
+
+Values are read once, when the agent starts; the platform restarts the agent
+when the workspace changes them. On a local run nothing is set and `setting`
+returns the default you pass. To try values locally, write the file yourself
+and point `GENFLEET_AGENT_CONFIG` at it:
+
+```json
+{"version": 1, "settings": {"lead_sink": "erp"}, "defaults": {"open_lead_window_days": 30}}
+```
+
+### `[connectors.<slot>]`
+
+A connection the agent needs from its workspace. The workspace picks which of
+its connections fills the slot on the agent's page, and your code asks for the
+slot, so it never hard-codes a connection's name:
+
+```toml
+[connectors.erp]
+provider = "custom_api"
+description = "The ERP that receives leads."
+```
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `provider` | required | The kind of connection, e.g. `"custom_api"`. |
+| `required` | `true` | The agent's page marks the agent as needing setup until the slot is filled. |
+| `description` | `""` | Shown next to the slot, at most 300 characters. |
+
+The slot name follows the same rule as a setting key; at most 8 slots.
+
+```python
+from genfleet.sdk import call_connection
+from genfleet.sdk.config import connector
+
+erp = connector("erp")          # None until the workspace fills the slot
+if erp is not None:
+    response = await call_connection(erp.connection, "GET", "/sales_people")
+```
+
+`connector()` returns a `ConnectorBinding` with `connection` (the name to
+call), `provider`, `config` and `tools` (the connection's verified tools). An
+agent can only call a connection the workspace has let it use; any other call
+raises `ConnectionCallError` with code `connection_not_allowed`.
+
+`connector_tools("erp")` (in `genfleet.sdk` and `genfleet.sdk.config`) turns
+the slot's verified tools into tools for the model; see
+[Connector tools and `reply`](approvals-and-messaging.md#connector-tools-and-reply).
+
+### `[sends.<key>]` and `[accepts.<key>]`
+
+A hand-off is a piece of work one agent passes to another: a qualified lead, a
+support ticket. An agent declares the hand-offs it can make and the ones it
+can receive. It never names the other agent. The workspace decides where each
+hand-off goes, on its "Agent hand-offs" page, or sends it nowhere.
+
+```toml
+# The sender
+[sends.lead]
+kind = "lead.v1"
+label = "Qualified lead"
+description = "A customer who is ready to buy."
+suggest = "acme/sales-assistant"
+
+[sends.lead.options.full_details]
+type = "boolean"
+label = "Include every product the customer asked about"
+
+# The receiver
+[accepts.lead]
+kind = "lead.v1"
+label = "Leads to route to the sales team"
+```
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `kind` | required | What the hand-off is, as a name and a version: `"lead.v1"`. A sender and a receiver match on `kind` alone. |
+| `label` | `""` | Shown on the page, at most 60 characters. |
+| `description` | `""` | Shown under the label, at most 300 characters. |
+| `optional` | `true` | `[sends]` only. `false` marks the agent as needing setup until the workspace picks a destination. |
+| `suggest` | none | `[sends]` only. A published agent, as `"publisher/agent"`, offered first if the workspace has it installed. A hint, never a rule. |
+| `options.<name>` | none | `[sends]` only. Values the workspace sets for this hand-off, declared exactly like a `[settings.<key>]` table. At most 8. |
+
+The key follows the same rule as a setting key. At most 8 `[sends]` tables and
+8 `[accepts]` tables.
+
+Send one with `handoff`:
+
+```python
+from genfleet.sdk import handoff
+from genfleet.sdk.handoffs import is_wired, option
+
+if is_wired("lead"):
+    payload = build_lead(full=option("lead", "full_details", False))
+    result = await handoff("lead", payload)      # JSON text, or a mapping
+    if not result.delivered:
+        ...                                       # tell staff; result.reason says why
+```
+
+`handoff` returns a `HandoffResult` whose `outcome` is one of:
+
+| Outcome | Meaning |
+|---------|---------|
+| `delivered` | The destination took it. For a lead, `reason` is its status: `created`, `appended` or `duplicate`. |
+| `not_delivered` | It did not, or may not have. `reason` is a short slug: the destination's own reason, `no_receipt`, `refused`, `unavailable` or `unreachable`. |
+| `nowhere` | The workspace chose no destination. Nothing was sent. |
+
+A failed delivery is an outcome, never an exception. `handoff` raises
+`ValueError` only for a bad key or payload (at most 64,000 characters).
+
+**When a hand-off goes nowhere, do not prepare for it.** Check `is_wired`
+before you collect details for a hand-off or promise the person a follow-up:
+with no destination, nobody receives it.
+
+What counts as delivered depends on the kind. For `lead.v1` the destination
+answers a `receipt.v1` (`{"schema": "receipt.v1", "ok": true, "status":
+"created"}`), and the lead is delivered when the receipt says it was filed.
+`genfleet.sdk.handoffs.read_receipt` reads one. A kind with no reply shape is
+delivered once the destination finished its turn.
+
+A receiver gets the payload as the message of a turn. On that turn
+`current_turn()["genfleet.handoff"]` is `{"kind": ..., "key": ...}`, set by
+the platform: accept a hand-off only when it is there and names a kind you
+declared.
+
+Outside the platform every hand-off goes nowhere. To try one locally, add a
+`handoffs` key to the configuration file:
+
+```json
+{"version": 1, "handoffs": {"lead": {"kind": "lead.v1", "wired": true, "options": {"full_details": true}}}}
+```
+
+`is_wired` and `option` then answer from it; `handoff` still returns `nowhere`
+without a platform to deliver.
+
+### Prompts the workspace adds
+
+The workspace can add prompts of its own to an agent, on the agent's page.
+Put them after your system prompt with `with_tenant_prompts`:
+
+```python
+from genfleet.sdk.config import with_tenant_prompts
+
+def build_agent(remote_tools=()):
+    return Agent(role=with_tenant_prompts(ROLE), ...)
+```
+
+It returns your prompt followed by each of the workspace's prompts under its
+title, or your prompt unchanged when there are none. `tenant_prompts()`
+returns them as `TenantPrompt(title, body)` if you want to place them
+yourself.
+
 ### `[tools]` and `[mcps]`
 
 > **Beta:** for now, keep your tools in your agent's own package, as the
@@ -167,11 +438,12 @@ You never write a hash. Two things are pinned for you:
   stores it under its `sha256:` digest, the CLI checks that the registry
   computed the same digest, and `gf agents create` and `--create` refer to the
   agent by that digest. `gf agents digest <dir>` prints the same digest without
-  uploading anything.
+  uploading anything. `gf agents push --update <dir>` runs a new push on the
+  agent that already exists, so it keeps its id and history.
 - **The tools it names.** When you submit the agent to the marketplace, each
   `[tools]` spec is resolved to one exact version and that version's digest.
   These are recorded alongside the agent's archive, not written into your
-  `genfleet.toml`, so the archive's digest still covers exactly the code you
+  `agent.toml`, so the archive's digest still covers exactly the code you
   pushed. A spec that matches no published version, or a tool your workspace's
   plan can't use, fails the submission. An agent that names a
   marketplace tool can't be started until the agent is submitted and approved,
@@ -289,3 +561,9 @@ def test_manifest():
     assert manifest.name == "support"
     assert [ref.slug for ref in manifest.tools] == ["@acme/tickets"]
 ```
+
+## `[[views]]` and `views_app`
+
+Pages the agent serves to the workspace. `[agent] views_app` names the ASGI
+app (`module:symbol`); each `[[views]]` table has `id`, `title`, `path` and
+`min_role`. See [Agent views](views.md).

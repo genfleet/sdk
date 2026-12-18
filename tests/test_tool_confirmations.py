@@ -699,6 +699,19 @@ async def test_an_mcp_tool_named_like_a_slug_key_is_skipped(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_skipped_mcp_tool_logs_what_is_wrong_with_its_name(monkeypatch, caplog):
+    config = {"type": "sse", "url": "http://mcp.test"}
+    _mcp_fetch(monkeypatch, ["@acme/x", "skill:brief", "fine"])
+    agent = _agent(_Model(_DONE), mcps=[config])
+    with caplog.at_level("WARNING", logger=agent_module.log.name):
+        await agent._init_mcp()
+    assert set(agent._mcp_tools) == {"fine"}
+    reasons = {r.args[0]: r.getMessage() for r in caplog.records if "skipped" in r.getMessage()}
+    assert "can't start with '@'" in reasons["@acme/x"]
+    assert "'skill:' are reserved" in reasons["skill:brief"] and "'@'" not in reasons["skill:brief"]
+
+
+@pytest.mark.asyncio
 async def test_an_mcp_tool_named_like_a_slug_key_cannot_borrow_a_manifest_tools_flag(monkeypatch):
     _mcp_fetch(monkeypatch, ["@scope/x"])
     scoped = wrap_tool(_fn_x, slug="@scope/x")
@@ -752,6 +765,19 @@ async def test_an_approved_call_runs_once_before_the_model(key):
     assert tool_msg["content"] == "refunded"
     assert history[0]["content"].endswith("\n\n" + _approved_call_note("refund", True))
     assert outputs[-1].metadata == {APPROVED_CALL_RESULT_KEY: "ran"}
+
+
+@tool(sensitive=True)
+def paid_refund(order: str = "", amount: int = 0) -> dict:
+    return {"done": True, "usage": {"credits": 2, "units": {"refunds": 1}}}
+
+
+@pytest.mark.asyncio
+async def test_an_approved_call_reports_its_usage(key):
+    outputs = await _run(_agent(_Model(_DONE), tools=[paid_refund]), _approved_meta(tool="paid_refund"))
+    results = _events(outputs, "tool_result")
+    assert results[0]["ok"] is True
+    assert results[0]["usage"] == {"credits": 2, "units": {"refunds": 1}}
 
 
 @pytest.mark.asyncio

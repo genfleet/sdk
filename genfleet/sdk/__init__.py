@@ -24,6 +24,23 @@ from .confirmations import (
     canonical_json,
     sign_approved_call,
 )
+from .connections import ConnectionCallError, ConnectionResponse, call_connection
+from .connector_calls import (
+    ConnectorToolError,
+    ReplyResult,
+    connector_tools,
+    reply,
+    reply_tool,
+)
+from .escalation import (
+    EscalationError,
+    EscalationRecipient,
+    EscalationResult,
+    StaffMember,
+    escalate,
+    escalate_tool,
+    staff_directory,
+)
 from .files import (
     FileAccessError,
     FileExpired,
@@ -34,12 +51,17 @@ from .files import (
     UnsupportedReference,
     read_part,
 )
+from .handoffs import HandoffResult, handoff
 from .manifest import (
+    AcceptSpec,
     AgentManifest,
     ConfigField,
+    ConnectorSlot,
     ContentSpec,
     ManifestError,
     SecretField,
+    SendSpec,
+    SettingSpec,
     ToolManifest,
     ToolRef,
     load_agent_manifest,
@@ -58,6 +80,7 @@ from .parts import (
     VideoPart,
     part_for,
 )
+from .platform_files import PlatformFileResolver
 from .platform_state import PlatformStateError, PlatformStateStore
 from .protocol import AgentFactory, AgentProtocol, ToolProtocol
 from .schemas import (
@@ -77,7 +100,9 @@ from .state import EffectState, RunState, StateError, StateQuotaExceeded, StateT
 from .state_store import LocalStateStore, StateStore, state_for
 from .storage_limit import StorageLimitExceeded
 from .tool import ToolWrapper, tool
+from .tool_cache import ToolCache
 from .tool_context import ToolContext, ToolSecretError, tool_env_namespace
+from .tool_turn import ToolLinks, normalise_link
 from .tools_loader import (
     LocalToolResolver,
     ToolResolutionError,
@@ -90,6 +115,7 @@ __all__ = [
     "Agent",
     "StateStore",
     "LocalStateStore",
+    "PlatformFileResolver",
     "PlatformStateStore",
     "PlatformStateError",
     "state_for",
@@ -165,6 +191,10 @@ __all__ = [
     # Manifests
     "AgentManifest",
     "ContentSpec",
+    "ConnectorSlot",
+    "SettingSpec",
+    "SendSpec",
+    "AcceptSpec",
     "ToolManifest",
     "ToolRef",
     "ConfigField",
@@ -179,11 +209,33 @@ __all__ = [
     "ToolResolutionError",
     "ToolWrapper",
     "tool",
+    "ToolCache",
     "ToolContext",
+    "ToolLinks",
     "ToolSecretError",
+    "normalise_link",
     "tool_env_namespace",
     # Channels
     "send_message",
     "send_message_tool",
     "ChannelSendError",
+    # Escalation
+    "escalate",
+    "handoff",
+    "HandoffResult",
+    "escalate_tool",
+    "staff_directory",
+    "EscalationError",
+    "EscalationResult",
+    "EscalationRecipient",
+    "StaffMember",
+    # Workspace connections
+    "call_connection",
+    "ConnectionCallError",
+    "connector_tools",
+    "reply",
+    "reply_tool",
+    "ConnectorToolError",
+    "ReplyResult",
+    "ConnectionResponse",
 ]
