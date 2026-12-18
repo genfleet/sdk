@@ -284,6 +284,26 @@ async def test_a_model_supplied_held_is_refused_on_a_hold():
 
 
 @pytest.mark.asyncio
+async def test_a_model_supplied_held_is_refused_before_a_self_holding_tool_runs():
+    # `send_offer` takes no `held`: run with it, the call would raise and end the turn.
+    model = _Model(_call_round("send_offer", quote_id="q-1", held={"quote": {"total": 1}}), _DONE)
+    outputs = await _run(_agent(model, tools=[send_offer]))
+    assert ran == []
+    assert _requests(outputs) == []
+    assert _tool_messages(model) == [_RESERVED_ARGUMENT]
+    assert _events(outputs, "tool_result")[0]["ok"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_model_supplied_held_never_reaches_a_request_from_an_unmarked_tool():
+    # An unmarked tool runs as any tool does: an argument it does not take raises.
+    model = _Model(_call_round("send_quote", quote_id="q-1", held={"quote": {"total": 1}}), _DONE)
+    with pytest.raises(TypeError):
+        await _run(_agent(model, tools=[send_quote]))
+    assert ran == []
+
+
+@pytest.mark.asyncio
 async def test_a_model_supplied_held_is_refused_on_a_sensitive_tool():
     model = _Model(_call_round("refund", order="A1", held="forged"), _DONE)
     outputs = await _run(_agent(model, tools=[refund]))
@@ -415,9 +435,10 @@ def test_one_call_holds_once():
         _in_a_call(twice)
 
 
-def test_hold_for_approval_takes_keywords_only():
-    with pytest.raises(TypeError):
-        _in_a_call(lambda: hold_for_approval(QUOTE))  # type: ignore[misc]
+def test_hold_for_approval_takes_held_review_note_in_that_order():
+    text, scope = _in_a_call(lambda: hold_for_approval(QUOTE, REVIEW, NOTE))
+    assert text == NOTE
+    assert (scope.hold.held, scope.hold.review, scope.hold.note) == (QUOTE, REVIEW, NOTE)
 
 
 # ---------------------------------------------------------------------------
@@ -604,7 +625,7 @@ def test_a_tool_cannot_be_both_sensitive_and_self_holding():
 
 def test_review_digest_is_the_sha256_of_the_canonical_form():
     assert review_digest(REVIEW) == hashlib.sha256(canonical_json(REVIEW)).hexdigest()
-    # Pinned: the other side computes the same digest from the same bytes.
+    # Pinned bytes: sorted keys, no spaces, raw UTF-8.
     assert canonical_json({"schema": "technical_offer.v1", "b": [1, "ع"], "a": None}) == (
         '{"a":null,"b":[1,"ع"],"schema":"technical_offer.v1"}'.encode()
     )

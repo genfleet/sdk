@@ -738,6 +738,10 @@ class Agent:
                         else:
                             requests.append({"tool": self._key_of(tc.name), "arguments": tc.arguments})
                             result, ok, status = _PENDING_RESULT, False, "pending"
+                    elif HELD_ARGUMENT in tc.arguments and self._holds_own_call(tc.name) and tc.name in offered:
+                        # Refused before it runs: the tool takes no such
+                        # argument, so running it would only raise.
+                        result, ok = _RESERVED_ARGUMENT, False
                     else:
                         scope = _CallScope(arguments=tc.arguments, peer_turn=peer_turn)
                         result, ok = await self._audited_dispatch(

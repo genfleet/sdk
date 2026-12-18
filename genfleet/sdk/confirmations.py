@@ -190,9 +190,13 @@ def sign_approved_call(call: dict[str, Any], key: str | bytes) -> str:
 def review_digest(review: Any) -> str:
     """The hex sha256 of ``review``'s :func:`canonical_json`.
 
-    The platform puts this digest into the hash an approval is bound to (the
-    approved call's signed ``args_hash``), so an approval covers what the
-    approver read as well as what runs.
+    The platform binds an approval to a hash that covers a digest of the
+    ``review`` it recorded, and that hash (``args_hash``) is part of what an
+    approved call's signature covers. The platform computes its own digest
+    from its own copy: this function is the same construction for your tests
+    and logs, not a value the platform compares. The two can differ for a
+    float with a whole value (``1250.0`` is written ``1250`` by the
+    platform), so use integers, or strings, for amounts you want to match.
     """
     return hashlib.sha256(canonical_json(review)).hexdigest()
 
@@ -255,7 +259,6 @@ def approved_call() -> ApprovedCall | None:
 
 
 def hold_for_approval(
-    *,
     held: dict[str, Any],
     review: dict[str, Any] | None = None,
     note: str | None = None,

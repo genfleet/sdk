@@ -245,8 +245,10 @@ objects, no NUL character, and no key named `__proto__`, `constructor` or
 requested, so fit the payload before you hold: drop detail from `review`
 first, and say what you dropped.
 
-`hold_for_approval` takes keyword arguments only. Outside a tool call run by
-`Agent` it raises `RuntimeError`, and so does a second call in the same tool
+Numbers come back as JSON carries them: a float with a whole value
+(`1250.0`) may come back as the integer `1250`.
+
+Outside a tool call run by `Agent`, `hold_for_approval` raises `RuntimeError`, and so does a second call in the same tool
 call, or a call inside the approved run.
 
 ### What the approval is bound to
@@ -256,13 +258,16 @@ call, or a call inside the approved run.
   A changed, added or unsigned `held` does not verify, and nothing runs.
 - **`held` is a reserved argument name.** A call the model writes with an
   argument named `held` is never sent for approval: a hold on it is refused,
-  and so is a sensitive tool's call. So a `held` that arrives with an approved
+  a `holds_own_call` tool is not run with it, and a sensitive tool's call
+  with it is refused. So a `held` that arrives with an approved
   call was built by your code, never by the model. Don't name a parameter
   `held` on a tool that can wait for approval.
 - **`review` is bound in too.** The platform binds each approval to a hash
-  that covers the digest of `review` (`review_digest(review)`: the sha256 of
-  its canonical JSON), and that hash is part of what is signed. An approval
-  given for one `review` does not carry over to another.
+  that covers a digest of the `review` it recorded, and that hash is part of
+  what is signed. An approval given for one `review` does not carry over to
+  another. `review_digest(review)` is the same construction in the SDK (the
+  sha256 of the canonical JSON), for your tests and logs; the platform
+  computes its own and does not compare it with yours.
 - **It runs once per agent process**, like any approved call. Keep the
   approved run safe to repeat: remember the `confirmation_id` you acted on,
   and check before sending twice.
