@@ -747,7 +747,7 @@ class Agent:
                         requests.append({"tool": self._key_of(tc.name), "arguments": tc.arguments})
                         result, ok, status = _PENDING_RESULT, False, "pending"
                     else:
-                        scope = _CallScope(arguments=tc.arguments, peer_turn=peer_turn)
+                        scope = _CallScope(arguments=tc.arguments, peer_turn=peer_turn, designated=flagged and holds_itself)
                         result, ok = await self._audited_dispatch(
                             tc, offered, input, invocation_id, session_id,
                             allowed_skills=set(allowed_skills), tool_turn=tool_turn, call_scope=scope,
@@ -1003,10 +1003,10 @@ class Agent:
         return names
 
     def _holds_own_call(self, name: str) -> bool:
-        """Whether the tool's author marked it as deciding its own holds (``@tool(holds_own_call=True)``).
+        """Whether the tool's author marked it ``@tool(holds_own_call=True)``.
 
-        The mark is honoured for a flagged tool only when the platform
-        designated it (the workspace named an approver for it).
+        Only the mark: whether it is honoured on a turn is the dispatch
+        loop's decision (a flagged tool must also be designated).
         """
         tool = self._local_tools.get(name)
         return tool is not None and _marking_of(tool).holds_own_call
@@ -1066,6 +1066,12 @@ class Agent:
                 result, ok = call_scope.refusal, False
             elif call_scope.hold is not None:
                 result, ok = call_scope.hold.note or _PENDING_RESULT, False
+        # A designated tool decides its own holds, so the audit says which
+        # way each call went: held, or answered without a hold. Not on the
+        # approved run, and not when the call asked to hold and was refused.
+        self_held: bool | None = None
+        if call_scope is not None and call_scope.designated and not approved_run and call_scope.refusal is None:
+            self_held = call_scope.hold is not None
         if auditor:
             await auditor.emit(
                 "tool.result",
@@ -1074,6 +1080,7 @@ class Agent:
                 data={
                     "tool_name": tc.name,
                     "result": auditor.truncate(self._public_tool_result(tc.name, result, ok)),
+                    **({} if self_held is None else {"self_held": self_held}),
                 },
                 latency_ms=(time.monotonic() - tool_start) * 1000,
             )

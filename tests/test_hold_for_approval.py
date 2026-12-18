@@ -862,15 +862,43 @@ async def test_the_approved_run_of_a_designated_self_holding_tool_gets_its_held(
     assert call is not None and call.held == QUOTE
 
 
-@pytest.mark.asyncio
-async def test_no_bypass_field_is_left_on_the_audit_event(monkeypatch):
-    model = _Model(_call_round("send_offer", quote_id="q-1", direct=True), _DONE)
-    agent = _agent(model, tools=[send_offer])
+async def _audited_result(monkeypatch, meta: dict, tools=None, **arguments) -> dict:
+    """The ``tool.result`` audit data of one `send_offer` call (or of the approved run)."""
+    rounds = [_DONE] if APPROVED_CALL_KEY in meta else [_call_round("send_offer", quote_id="q-1", **arguments), _DONE]
+    agent = _agent(_Model(*rounds), tools=tools or [send_offer])
     auditor = _Auditor()
     monkeypatch.setattr(agent, "_auditor", auditor)
-    await _run(agent, DESIGNATED)
-    result = next(kw for kind, kw in auditor.events if kind == "tool.result")
-    assert set(result["data"]) == {"tool_name", "result"}
+    await _run(agent, meta)
+    return next(kw for kind, kw in auditor.events if kind == "tool.result")["data"]
+
+
+@pytest.mark.asyncio
+async def test_a_designated_tool_that_answers_without_holding_leaves_a_trace_in_the_audit(monkeypatch):
+    assert (await _audited_result(monkeypatch, DESIGNATED, direct=True))["self_held"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_designated_tool_that_holds_is_marked_as_held_in_the_audit(monkeypatch):
+    assert (await _audited_result(monkeypatch, DESIGNATED))["self_held"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "meta",
+    [
+        {},  # not flagged: the workspace asked for nothing
+        {DESIGNATED_TOOLS_KEY: {"send_offer": True}},  # designated without the flag
+    ],
+    ids=["not flagged", "designated, not flagged"],
+)
+async def test_a_tool_the_workspace_did_not_flag_gets_no_self_held_field(monkeypatch, meta):
+    assert set(await _audited_result(monkeypatch, meta, direct=True)) == {"tool_name", "result"}
+
+
+@pytest.mark.asyncio
+async def test_the_approved_run_of_a_designated_tool_gets_no_self_held_field(monkeypatch):
+    meta = {**DESIGNATED, APPROVED_CALL_KEY: _approved("send_offer", {"quote_id": "q-1", "held": QUOTE})}
+    assert set(await _audited_result(monkeypatch, meta)) == {"tool_name", "result"}
 
 
 @pytest.mark.asyncio

@@ -185,6 +185,11 @@ from genfleet.sdk import approved_call, hold_for_approval, reply, tool
 async def send_quote(quote_id: str) -> str:
     """Send the customer their quote."""
     if (call := approved_call()) is not None:      # the follow-up: approved
+        if call.held is None:
+            # The call was held before this tool ran (see "When to hold, and
+            # `holds_own_call`"), so no quote was built. Refuse, or rebuild it
+            # from the model's arguments.
+            return "This quote can't be sent from here. Ask for a new offer."
         await reply(render(call.held["quote"]))    # send exactly what was approved
         return "The quote was sent as approved. Do not restate or change any figure."
 
@@ -286,16 +291,18 @@ call, or a call inside the approved run.
 ### When to hold, and `holds_own_call`
 
 Your code decides when to hold. Skip the hold only where nobody but the
-staff member can read the reply: a member's own private chat in the
-dashboard. Hold on every other turn:
+staff member can read the reply: a member's own private chat. That is the
+dashboard chat, or the member's private chat with the agent on a messaging
+channel. Never a call through the API, and never a group. Hold on every
+other turn:
 
 ```python
 caller = caller_of(current_turn())
 staff_only = (
     caller is not None
     and caller.role == "operator"
-    and caller.private
-    and caller.channel == "web"      # the dashboard chat
+    and caller.private               # one-to-one, not a group
+    and caller.channel != "api"      # the dashboard chat, or a member's private chat on a channel
 )
 if staff_only:
     return render(draft.priced_lines)
@@ -304,13 +311,15 @@ return hold_for_approval(held=..., review=..., note=...)
 
 All three conditions matter:
 
-- **`role == "operator"`**: every customer's turn holds.
+- **`role == "operator"`**: every customer's turn holds. On a messaging
+  channel the role is `operator` only for a sender the workspace linked as a
+  member; everyone else there is a customer.
 - **`private`**: a staff member in a group chat is still an operator, but
-  the group may include customers.
-- **`channel == "web"`**: a call through the API (`channel == "api"`) is an
-  operator's too, but it can sit behind an integration whose reply reaches a
-  customer. It holds. On a messaging channel, skip only for a chat you know
-  is a staff member's own private chat; when unsure, hold.
+  the group may include customers. It holds.
+- **`channel != "api"`**: a call through the API is an operator's too, but
+  it can sit behind an integration whose reply reaches a customer. It holds.
+  The dashboard chat is `channel == "web"`; a member's private chat on a
+  messaging channel carries that channel's name.
 
 Mark such a tool `@tool(holds_own_call=True)`. The mark asks the workspace
 to let your code decide when the call waits. The workspace's setting still
@@ -341,6 +350,11 @@ if (call := approved_call()) is not None:
         return await deliver(await build(quote_id))
     return await deliver(call.held)
 ```
+
+**A skipped hold leaves a trace.** When a tool with a named approver runs,
+its `tool.result` audit event carries `self_held`: `true` when the call
+held, `false` when your code answered without a hold. The approved run and
+tools the workspace did not flag carry no such field.
 
 Without the mark, a tool with approval on is always held before it runs,
 whether or not an approver is named. The mark can't be combined with

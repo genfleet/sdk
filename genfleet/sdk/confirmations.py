@@ -251,6 +251,9 @@ class _CallScope:
     #: The arguments the model wrote (on the approved run, without ``held``).
     arguments: dict[str, Any] = field(default_factory=dict)
     peer_turn: bool = False
+    #: The workspace flagged this tool and named an approver for it, and its
+    #: author marked it ``holds_own_call``: it runs because its code holds.
+    designated: bool = False
     #: Set only while the approved call itself runs.
     approved: ApprovedCall | None = None
     hold: _Hold | None = None
