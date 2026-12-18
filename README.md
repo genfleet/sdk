@@ -685,14 +685,34 @@ An unmarked tool is `["operator"]`. An operator in a private chat gets the tools
 
 `customer_safe=True` (0.17) still works and means both audiences, but it is deprecated and removed in 1.0, as are `may_use` and `Caller.full_toolset`.
 
-**Sensitive tools.** Mark a tool whose call needs a workspace owner's approval:
+**Sensitive tools.** Mark a tool whose call needs approval from an approver in the workspace:
 
 ```python
 @tool(audiences=["operator", "customer"], sensitive=True)
 def issue_refund(order_id: str, amount: float) -> str: ...
 ```
 
-When the model calls it, it doesn't run. The model is told the action awaits approval, and the platform shows the owner or admin the exact call to approve. Once approved, a follow-up turn runs that one call, exactly once, and the model tells the user the outcome. The platform signs the approved call with a key only this agent instance holds, so another agent or a direct caller can't forge one. On a call from another agent, a sensitive tool is refused. The owner can mark any tool sensitive in the dashboard, but can't unmark one marked in the agent's code: `@tool(sensitive=True)` and an MCP config's `sensitive_tools` always stay.
+When the model calls it, it doesn't run. The model is told the action awaits approval, and the platform shows an approver in the workspace (an owner or admin, unless the workspace named someone else for the tool) the exact call to approve. Once approved, a follow-up turn runs that one call, exactly once, and the model tells the user the outcome. The platform signs the approved call with a key only this agent instance holds, so another agent or a direct caller can't forge one. On a call from another agent, a sensitive tool is refused. The owner can mark any tool sensitive in the dashboard, but can't unmark one marked in the agent's code: `@tool(sensitive=True)` and an MCP config's `sensitive_tools` always stay.
+
+**A tool that holds its own call.** A sensitive tool is held with the arguments the model wrote. When the model must not see what will run (a priced quote), let the tool run and hold its own call with arguments its code builds:
+
+```python
+from genfleet.sdk import approved_call, hold_for_approval, tool
+
+@tool(audiences=["operator", "customer"], holds_own_call=True)
+async def send_quote(quote_id: str) -> str:
+    if (call := approved_call()) is not None:     # the follow-up turn: approved
+        if call.held is None:                     # held before the tool ran: nothing was built
+            return "This quote can't be sent from here. Ask for a new offer."
+        return await deliver(call.held)
+    return hold_for_approval(
+        held={"quote_id": quote_id, "quote": priced_draft},   # what will run; 16 KB with the model's arguments
+        review=offer_for_review,                              # what the approver reads, at most 64 KB
+        note="The quote is being checked. Give no figure.",   # what the model is told
+    )
+```
+
+The request for approval carries the model's arguments plus `held`, and `review` beside them. The model gets only `note`. Once approved, the same tool is called again with the model's arguments, and `approved_call()` returns the verified call with `.held`. A call the model writes with an argument named `held` is never sent for approval, so `held` is always your code's. On a call from another agent nothing is requested. `holds_own_call=True` lets the tool run its own hold once the workspace names an approver for it. A workspace that only turns approval on for the tool has the call held before it runs, with the model's arguments, and the approved run then has `call.held` as `None`, so handle that branch: rebuild what to send from the model's arguments, or refuse as above. See [Approvals and outbound messages](docs/guides/approvals-and-messaging.md).
 
 An agent the platform did not spawn (a local `serve`, a test) has no roles: a turn without the caller key gets every tool. On the platform (`is_hosted()` is true) a missing caller gets the narrowest set, as a malformed one always does. `legacy_tools` gets every tool. An MCP tool whose name is already taken by another tool is skipped.
 

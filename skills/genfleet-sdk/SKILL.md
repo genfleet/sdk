@@ -7,7 +7,7 @@ description: "Build, serve and publish AI agents with the genfleet-sdk Python pa
 
 The genfleet-sdk is the developer interface for the Genfleet agent marketplace. Developers declare an agent with `Agent()`, and the SDK handles provider selection, tool dispatch, memory, skills, files and MCP connections.
 
-The SDK is **open-source**. Core (`pydantic>=2.7`) has zero LLM dependencies. Provider libraries are installed as optional extras. This skill matches 0.34.x.
+The SDK is **open-source**. Core (`pydantic>=2.7`) has zero LLM dependencies. Provider libraries are installed as optional extras. This skill matches 0.35.x.
 
 ## Installation
 
@@ -111,7 +111,7 @@ memory=MyMemory()                                          # any object with asy
 {"type": "sse", "url": "http://localhost:3001/sse"}
 ```
 
-Tool schemas are fetched on the first `run()` and merged with local tools. Either form accepts `customer_safe_tools: [names]` (offered to customers and operators, the 0.17 form) and `sensitive_tools: [names]` (owner approval before the call runs). Needs the `[mcp]` extra.
+Tool schemas are fetched on the first `run()` and merged with local tools. Either form accepts `customer_safe_tools: [names]` (offered to customers and operators, the 0.17 form) and `sensitive_tools: [names]` (approval before the call runs). Needs the `[mcp]` extra.
 
 ## Tools
 
@@ -139,13 +139,14 @@ def order_status(order_id: str) -> str: ...
 @tool(audiences=["customer"])                      # customers only, staff should not trigger it
 def start_return(order_id: str) -> str: ...
 
-@tool(audiences=["operator", "customer"], sensitive=True)   # waits for owner approval
+@tool(audiences=["operator", "customer"], sensitive=True)   # waits for an approver
 def issue_refund(order_id: str, amount: float) -> str: ...
 ```
 
 - An operator in a private chat is offered the tools whose audience includes `operator`; a customer, or an operator in a group chat, the ones that include `customer`. A tool that was not offered is refused as "not found".
 - Your marking is only the default: the tenant owner sets each tool's audience on the platform, and that setting wins, wider or narrower. It reaches the agent as `metadata["genfleet.tool_audiences"]`.
-- `sensitive=True`: the call does not run when the model makes it. The model is told it awaits approval, a workspace owner or admin approves the exact call, then it runs once in a follow-up turn. A sensitive tool is refused on a call from another agent. The owner can also mark or unmark tools on the platform.
+- `sensitive=True`: the call does not run when the model makes it. The model is told it awaits approval, an approver in the workspace (an owner or admin, unless the workspace named someone else) approves the exact call, then it runs once in a follow-up turn. A sensitive tool is refused on a call from another agent. The owner can also mark or unmark tools on the platform.
+- `hold_for_approval(held=..., review=..., note=...)` (0.35): a tool holds its **own** call, with arguments its code builds, when the model must not see what will run. Return its result from the tool: the model gets only `note`. The request carries the model's arguments plus `held` (at most 16 KB together; both `held` and `review` are copied at the hold), and `review` (at most 64 KB) for the approver. On the approved follow-up the same tool is called again and `approved_call()` returns the verified call with `.held`; everywhere else it returns `None`. An argument named `held` written by the model is never sent for approval. Mark the tool `@tool(holds_own_call=True)` so it runs its own hold once the workspace names an approver for it (with approval on and no approver named, the call is held before the tool runs, and the approved run has `approved_call().held` as `None`); skip the hold only for a member's own private chat, in the dashboard or on a messaging channel (`role == "operator"`, `private`, `channel != "api"`), never for `api` or a group; in the approved run handle `approved_call().held is None` (rebuild from the model's arguments, or refuse). On a call from another agent nothing is requested.
 - `customer_safe=True` is **deprecated** (0.18, removed in 1.0): it meant both audiences. Use `audiences=[...]`. Do not combine the two.
 - Outside the platform there are no roles and nothing is filtered. Who an agent serves is set by the workspace owner in the dashboard, not in `agent.toml`.
 

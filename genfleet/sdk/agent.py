@@ -53,6 +53,10 @@ from .confirmations import (
     _APPROVAL_UNVERIFIED_NOTE,
     _PEER_REFUSAL,
     _PENDING_RESULT,
+    _RESERVED_ARGUMENT,
+    HELD_ARGUMENT,
+    _call_scope,
+    _CallScope,
     APPROVED_CALL_RESULT_KEY,
     CONFIRMATION_REQUESTS_KEY,
     ApprovedCallResult,
@@ -60,6 +64,7 @@ from .confirmations import (
     _claim_approved_call,
     _is_peer_turn,
     _is_sensitive,
+    _designated_tools_of,
     _sensitive_flags_of,
 )
 from .files import FileAccessError, FileResolver, read_part
@@ -247,6 +252,7 @@ class _Marking(NamedTuple):
     slug: str | None
     audiences: frozenset[Audience]
     sensitive: bool
+    holds_own_call: bool = False
 
 
 #: A ToolProtocol object that isn't a `ToolWrapper` carries no marking: like
@@ -256,7 +262,9 @@ _UNMARKED = _Marking(slug=None, audiences=OPERATOR_ONLY, sensitive=False)
 
 def _marking_of(tool: ToolProtocol) -> _Marking:
     if isinstance(tool, ToolWrapper):
-        return _Marking(slug=tool.slug, audiences=tool.audiences, sensitive=tool.sensitive)
+        return _Marking(
+            slug=tool.slug, audiences=tool.audiences, sensitive=tool.sensitive, holds_own_call=tool.holds_own_call
+        )
     return _UNMARKED
 
 
@@ -536,9 +544,12 @@ class Agent:
                 ))
                 offered.add(SKILL_TOOL_NAME)
 
-            # Sensitive tools wait for an owner's approval; an
+            # Sensitive tools wait for an approver; an
             # approved call (signed by the engine) runs first, exactly once.
             sensitive = self._sensitive_tools(_sensitive_flags_of(input.metadata))
+            # The flagged tools the workspace named an approver for: only
+            # these may hold their own call instead of being held here.
+            designated = _designated_tools_of(input.metadata)
             peer_turn = _is_peer_turn(input.metadata)
             # The links a fetching tool may open on this turn: the person's
             # own. Another agent's message is model-written, so it adds none.
@@ -560,12 +571,17 @@ class Agent:
                     approved_result = "refused"
                     messages[0]["content"] += "\n\n" + _APPROVAL_UNAVAILABLE_NOTE
                 else:
-                    tc = ToolCall(id=f"approved-{approved.confirmation_id}", name=name, arguments=approved.arguments)
+                    # The tool gets the model's arguments. What its code held
+                    # stays out of the call, so out of the events, the audit
+                    # and the thread: it reads it from `approved_call().held`.
+                    arguments = {k: v for k, v in approved.arguments.items() if k != HELD_ARGUMENT}
+                    tc = ToolCall(id=f"approved-{approved.confirmation_id}", name=name, arguments=arguments)
                     yield _tool_event({"type": "tool_call", "id": tc.id, "name": tc.name, "arguments": tc.arguments})
                     # Only the tool's own exception is contained: one from the
                     # audit sink after the tool ran must not report "failed".
                     result, ok = await self._audited_dispatch(
-                        tc, offered, input, invocation_id, session_id, contain_tool_errors=True, tool_turn=tool_turn
+                        tc, offered, input, invocation_id, session_id, contain_tool_errors=True, tool_turn=tool_turn,
+                        call_scope=_CallScope(arguments=arguments, peer_turn=peer_turn, approved=approved),
                     )
                     approved_result = "ran" if ok else "failed"
                     new_messages.append({"role": "assistant", "content": "", "tool_calls": [_tool_call_to_dict(tc)]})
@@ -713,15 +729,39 @@ class Agent:
                 # Dispatch all tool calls and append results
                 for tc in tool_calls_batch:
                     status: str | None = None
-                    if tc.name in offered and tc.name in sensitive:
-                        # Not run: a peer can't be approved for; anyone else waits for an owner.
-                        if peer_turn:
-                            result, ok = _PEER_REFUSAL, False
-                        else:
-                            requests.append({"tool": self._key_of(tc.name), "arguments": tc.arguments})
-                            result, ok, status = _PENDING_RESULT, False, "pending"
+                    flagged = tc.name in offered and tc.name in sensitive
+                    # The author's mark: the tool's code asks to hold its own call.
+                    marked = tc.name in offered and self._holds_own_call(tc.name)
+                    # The workspace's flag wins over the mark, unless the
+                    # workspace named an approver for this tool.
+                    holds_itself = marked and (not flagged or self._key_of(tc.name) in designated)
+                    if flagged and peer_turn:
+                        # Not run: a peer can't be approved for.
+                        result, ok = _PEER_REFUSAL, False
+                    elif (flagged or marked) and HELD_ARGUMENT in tc.arguments:
+                        # Not run: `held` is for a tool's own code, so a call
+                        # the model wrote with it is never sent for approval.
+                        result, ok = _RESERVED_ARGUMENT, False
+                    elif flagged and not holds_itself:
+                        # Not run: it waits for an approver.
+                        requests.append({"tool": self._key_of(tc.name), "arguments": tc.arguments})
+                        result, ok, status = _PENDING_RESULT, False, "pending"
                     else:
-                        result, ok = await self._audited_dispatch(tc, offered, input, invocation_id, session_id, allowed_skills=set(allowed_skills), tool_turn=tool_turn)
+                        scope = _CallScope(arguments=tc.arguments, peer_turn=peer_turn, designated=flagged and holds_itself)
+                        result, ok = await self._audited_dispatch(
+                            tc, offered, input, invocation_id, session_id,
+                            allowed_skills=set(allowed_skills), tool_turn=tool_turn, call_scope=scope,
+                        )
+                        if scope.hold is not None:
+                            # The tool held its own call, with arguments its code built.
+                            request: dict[str, Any] = {
+                                "tool": self._key_of(tc.name),
+                                "arguments": {**tc.arguments, HELD_ARGUMENT: scope.hold.held},
+                            }
+                            if scope.hold.review is not None:
+                                request["review"] = scope.hold.review
+                            requests.append(request)
+                            status = "pending"
 
                     new_messages.append({
                         "role": "tool",
@@ -962,6 +1002,15 @@ class Agent:
         }
         return names
 
+    def _holds_own_call(self, name: str) -> bool:
+        """Whether the tool's author marked it ``@tool(holds_own_call=True)``.
+
+        Only the mark: whether it is honoured on a turn is the dispatch
+        loop's decision (a flagged tool must also be designated).
+        """
+        tool = self._local_tools.get(name)
+        return tool is not None and _marking_of(tool).holds_own_call
+
     async def _audited_dispatch(
         self,
         tc: ToolCall,
@@ -973,11 +1022,17 @@ class Agent:
         contain_tool_errors: bool = False,
         allowed_skills: set[str] | None = None,
         tool_turn: ToolTurn | None = None,
+        call_scope: _CallScope | None = None,
     ) -> tuple[str, bool]:
         """One tool call, inside the turn, with its ``tool.call`` / ``tool.result`` audit events.
 
         With ``contain_tool_errors`` (an approved call), a tool that raises
         becomes a failed result the model reports, instead of ending the turn.
+
+        ``call_scope`` is what ``hold_for_approval`` and ``approved_call`` see
+        while the tool runs. When the tool held its call, the result is what
+        the model is told (the hold's note, or why nothing was requested) and
+        ``ok`` is false, whatever the tool returned.
         """
         auditor = self._auditor
         if auditor:
@@ -990,6 +1045,7 @@ class Agent:
         tool_start = time.monotonic()
         # The call's links and usage (`tool_turn`), visible only while it runs.
         scope = _tool_turn_var.set(tool_turn)
+        held_scope = _call_scope.set(call_scope)
         try:
             result, ok = await _turn.call_within(input.metadata, self._dispatch_tool(tc, offered, allowed_skills))
         except Exception as exc:
@@ -998,13 +1054,34 @@ class Agent:
             log.exception("tool %s failed", tc.name)
             result, ok = f"Error: the approved action failed ({type(exc).__name__}).", False
         finally:
+            _call_scope.reset(held_scope)
             _tool_turn_var.reset(scope)
+            # Closed as well as reset: a task the tool started copied the
+            # context, so it would otherwise keep the approved call.
+            approved_run = call_scope is not None and call_scope.approved is not None
+            if call_scope is not None:
+                call_scope.close()
+        if call_scope is not None:
+            if call_scope.refusal is not None:
+                result, ok = call_scope.refusal, False
+            elif call_scope.hold is not None:
+                result, ok = call_scope.hold.note or _PENDING_RESULT, False
+        # A designated tool decides its own holds, so the audit says which
+        # way each call went: held, or answered without a hold. Not on the
+        # approved run, and not when the call asked to hold and was refused.
+        self_held: bool | None = None
+        if call_scope is not None and call_scope.designated and not approved_run and call_scope.refusal is None:
+            self_held = call_scope.hold is not None
         if auditor:
             await auditor.emit(
                 "tool.result",
                 invocation_id=invocation_id,
                 session_id=session_id,
-                data={"tool_name": tc.name, "result": auditor.truncate(self._public_tool_result(tc.name, result, ok))},
+                data={
+                    "tool_name": tc.name,
+                    "result": auditor.truncate(self._public_tool_result(tc.name, result, ok)),
+                    **({} if self_held is None else {"self_held": self_held}),
+                },
                 latency_ms=(time.monotonic() - tool_start) * 1000,
             )
         return result, ok
