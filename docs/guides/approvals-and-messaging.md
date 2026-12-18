@@ -2,8 +2,9 @@
 
 Five features that reach beyond a single reply:
 
-- **Sensitive tools.** A tool call that waits for a workspace owner or admin to
-  approve it, then runs once in a follow-up turn.
+- **Sensitive tools.** A tool call that waits for an approver in the workspace
+  to approve it, then runs once in a follow-up turn. A tool can also hold its
+  own call, with arguments its code builds (`hold_for_approval`).
 - **`send_message`.** Sending a message to someone other than the person the
   agent is replying to, or sending it later than the reply.
 - **`escalate`.** Alerting the workspace's staff about a conversation, by name
@@ -55,16 +56,17 @@ money moving, data deleted, a message going to many people.
 
 1. **The model calls the tool.** It doesn't run. In its place, the model gets
    a tool result saying the action hasn't run yet because it needs approval
-   from a workspace owner or admin, that a request was sent, and that it runs
+   from an approver in the workspace, that a request was sent, and that it runs
    once approved. It is told to let the person it's talking to know it is
    waiting. The turn's tool event (`AgentOutput.metadata[TOOL_EVENT_KEY]`)
    for that call has `"ok": False` and `"status": "pending"`.
 2. **The request leaves with the turn.** The turn's final chunk carries the
    request in its metadata under `CONFIRMATION_REQUESTS_KEY`
    (`"genfleet.confirmation_requests"`): a list of `{"tool": ..., "arguments": {...}}`.
-   The platform records it and shows the owner or admin the exact call, tool
-   and arguments, to approve.
-3. **An owner or admin approves it.** The platform then starts a follow-up
+   The platform records it and shows the approver the exact call, tool
+   and arguments, to approve. The approver is a workspace owner or admin
+   unless the workspace named someone else for that tool.
+3. **An approver approves it.** The platform then starts a follow-up
    turn that carries the approved call, signed by the platform. Before the
    model does anything, `Agent` checks the signature and the expiry, makes sure
    this call hasn't already run in this agent process, and runs it. That
@@ -117,7 +119,7 @@ is **refused outright**, and no approval request is made, because nobody can
 approve a call on another agent's behalf. The model gets:
 
 ```text
-Error: this tool needs an owner's approval and can't be used on a call from another agent.
+Error: this tool needs an approver's approval and can't be used on a call from another agent.
 ```
 
 If a peer needs that action, it has to ask a person to make the request
@@ -164,6 +166,245 @@ asyncio.run(turn({PEER_TURN_KEY: True}))  # refused, no request
 An approved call can't be faked locally. One the platform didn't sign is
 reported as `"refused"`, and nothing runs.
 
+## A tool that holds its own call: `hold_for_approval`
+
+A sensitive tool is held with the arguments **the model wrote**. That is not
+enough when the model must not see what will run (a priced quote), or when
+what will run only exists in your process for a few minutes (a draft). The
+approver would see an id, and the draft would be gone by the time they
+approve.
+
+A tool can instead run when the model calls it, build the payload in code,
+and hold its own call with it:
+
+```python
+from genfleet.sdk import approved_call, hold_for_approval, reply, tool
+
+
+@tool(audiences=["operator", "customer"], holds_own_call=True)
+async def send_quote(quote_id: str) -> str:
+    """Send the customer their quote."""
+    if (call := approved_call()) is not None:      # the follow-up: approved
+        if call.held is None:
+            # The call was held before this tool ran (see "When to hold, and
+            # `holds_own_call`"), so no quote was built. Refuse, or rebuild it
+            # from the model's arguments.
+            return "This quote can't be sent from here. Ask for a new offer."
+        await reply(render(call.held["quote"]))    # send exactly what was approved
+        return "The quote was sent as approved. Do not restate or change any figure."
+
+    draft = drafts.get(quote_id)                   # priced, never shown to the model
+    return hold_for_approval(
+        held={"quote_id": quote_id, "quote": draft.priced_lines},   # what will run
+        review=draft.offer,                                        # what the approver reads
+        note="The quote is being checked by an engineer and will arrive in this "
+             "chat once approved. Give no figure meanwhile.",       # what the model is told
+    )
+```
+
+### What happens
+
+1. **The tool runs and returns the hold.** `hold_for_approval` returns the
+   text for the model: your `note`, or the generic "waiting for approval" text
+   when you pass none. Return it from the tool. The model gets only that text,
+   whatever the tool returns. The tool event has `"ok": False` and
+   `"status": "pending"`.
+2. **The request leaves with the turn**, under `CONFIRMATION_REQUESTS_KEY`,
+   as:
+
+   ```python
+   {
+       "tool": "send_quote",
+       "arguments": {"quote_id": "q-1", "held": {...}},   # the model's arguments, plus `held`
+       "review": {...},                                    # only when you passed one
+   }
+   ```
+
+   `held` and `review` appear nowhere else: not in the model's context, not in
+   the turn's tool events, not in the saved conversation.
+3. **An approver approves it.** They see the exact arguments, `held`
+   included, and the `review`.
+4. **The follow-up turn calls the same tool again**, with the arguments the
+   model wrote (`held` is taken out of the call). While that one call runs,
+   `approved_call()` returns the verified call: `.held` is the object you
+   passed, `.confirmation_id` identifies the approval, `.arguments` is what
+   was approved, `held` included. In every other tool call, `approved_call()`
+   returns `None`, and it returns `None` to a task the tool started once the
+   tool has returned.
+
+The outcome is reported as for a sensitive tool (`"ran"`, `"failed"`,
+`"refused"`). A tool that raises in the approved run reports `"failed"`.
+
+### `held`, `review` and their limits
+
+| Argument | What it is | Limit |
+|----------|------------|-------|
+| `held` | What will run. A JSON object. It comes back in `approved_call().held`. | The call's whole arguments, the model's plus `held`, are at most 16 KB (`MAX_HELD_BYTES`), so leave room for the model's |
+| `review` | What the approver reads beside the call. A JSON object, optional. It does **not** come back to the tool. | 64 KB (`MAX_REVIEW_BYTES`) |
+| `note` | What the model is told. Optional. | A non-empty string |
+
+Sizes are measured on the canonical JSON form (`canonical_json`: sorted keys,
+no spaces, UTF-8 bytes), with each number counted at the longer of its two
+written forms (`1e16` counts as `10000000000000000`), so a payload accepted
+here is not refused later for its size. Both objects must be plain JSON:
+dicts with string keys, lists, strings, finite numbers, integers within
+±(2^53 − 1), booleans and `None`. No tuples or other objects, no NUL
+character, and no key named `__proto__`, `constructor` or `prototype`.
+Anything else raises `HoldError` (a `ValueError`) and nothing is requested,
+so fit the payload before you hold: drop detail from `review` first, and say
+what you dropped.
+
+Both objects are **copied when you hold**. Changing `held` or `review`
+afterwards changes nothing that is sent.
+
+When the model's own arguments can't be sent (not plain JSON, or over 16 KB
+by themselves), nothing is requested, no exception is raised, and the model
+is told that its call could not be sent for approval.
+
+Numbers come back as JSON carries them: a float with a whole value
+(`1250.0`) may come back as the integer `1250`.
+
+Outside a tool call run by `Agent`, `hold_for_approval` raises `RuntimeError` (a task still running
+after the tool returned is outside it), and so does a second call in the same tool
+call, or a call inside the approved run.
+
+### What the approval is bound to
+
+- **`held` is trusted only from `approved_call()`.** The platform signs the
+  approved call, `held` included, with a key only this agent instance holds.
+  A changed, added or unsigned `held` does not verify, and nothing runs.
+- **`held` is a reserved argument name.** A call the model writes with an
+  argument named `held` is never sent for approval: a hold on it is refused,
+  a `holds_own_call` tool is not run with it, and a sensitive tool's call
+  with it is refused. So a `held` that arrives with an approved
+  call was built by your code, never by the model. Don't name a parameter
+  `held` on a tool that can wait for approval.
+- **`review` is bound in too.** The platform binds each approval to a hash
+  that covers a digest of the `review` it recorded, and that hash is part of
+  what is signed. An approval given for one `review` does not carry over to
+  another. The platform computes that digest from its own copy; your code
+  never has to.
+- **It runs once per agent process**, like any approved call. Keep the
+  approved run safe to repeat: remember the `confirmation_id` you acted on,
+  and check before sending twice.
+
+### When to hold, and `holds_own_call`
+
+Your code decides when to hold. Skip the hold only where nobody but the
+staff member can read the reply: a member's own private chat. That is the
+dashboard chat, or the member's private chat with the agent on a messaging
+channel. Never a call through the API, and never a group. Hold on every
+other turn:
+
+```python
+caller = caller_of(current_turn())
+staff_only = (
+    caller is not None
+    and caller.role == "operator"
+    and caller.private               # one-to-one, not a group
+    and caller.channel != "api"      # the dashboard chat, or a member's private chat on a channel
+)
+if staff_only:
+    return render(draft.priced_lines)
+return hold_for_approval(held=..., review=..., note=...)
+```
+
+All three conditions matter:
+
+- **`role == "operator"`**: every customer's turn holds. On a messaging
+  channel the role is `operator` only for a sender the workspace linked as a
+  member; everyone else there is a customer.
+- **`private`**: a staff member in a group chat is still an operator, but
+  the group may include customers. It holds.
+- **`channel != "api"`**: a call through the API is an operator's too, but
+  it can sit behind an integration whose reply reaches a customer. It holds.
+  The dashboard chat is `channel == "web"`; a member's private chat on a
+  messaging channel carries that channel's name.
+
+Mark such a tool `@tool(holds_own_call=True)`. The mark asks the workspace
+to let your code decide when the call waits. The workspace's setting still
+wins:
+
+| The workspace's setting for the tool | What happens when the model calls it |
+|---|---|
+| Approval off | The tool runs. Your code may hold its own call. |
+| Approval on, no approver named | The call is held before the tool runs, with the model's arguments, like any sensitive tool. Your code does not run and builds no `held`. |
+| Approval on, and an approver named for the tool | The tool runs and holds its own call. Your code decides when to hold. |
+
+So the mark never weakens a workspace's approval switch. The platform tells
+the agent on each turn which tools have a named approver
+(`metadata["genfleet.designated_tools"]`, `DESIGNATED_TOOLS_KEY`). A turn
+that does not carry it names none, and a marked tool with approval on is
+held before it runs.
+
+**Handle an approved run without `held`.** In the middle row the workspace
+approved the model's arguments, not a payload your code built. The approved
+run then calls your tool with those arguments, and `approved_call().held` is
+`None`:
+
+```python
+if (call := approved_call()) is not None:
+    if call.held is None:
+        # Held before the tool ran: nothing was built at request time.
+        # Build what to send now, from the model's arguments, or say it can't be sent.
+        return await deliver(await build(quote_id))
+    return await deliver(call.held)
+```
+
+**A skipped hold leaves a trace.** When a tool with a named approver runs,
+its `tool.result` audit event carries `self_held`: `true` when the call
+held, `false` when your code answered without a hold. The approved run and
+tools the workspace did not flag carry no such field.
+
+Without the mark, a tool with approval on is always held before it runs,
+whether or not an approver is named. The mark can't be combined with
+`sensitive=True`. Any tool may call `hold_for_approval`.
+
+### Peer turns
+
+On a call from another agent, `hold_for_approval` requests nothing and
+returns the peer refusal for the model, because nobody can approve a call on
+another agent's behalf. A tool that the workspace marked for approval is not
+run at all on a peer turn, whether or not it is marked `holds_own_call`.
+
+### Trying it locally
+
+The hold can be seen locally; the approved run cannot, because only the
+platform signs one.
+
+```python
+import asyncio
+
+from genfleet.sdk import CONFIRMATION_REQUESTS_KEY, Agent, AgentInput, hold_for_approval, tool
+from genfleet.sdk.models import ScriptedModelClient, Step
+
+
+@tool(audiences=["operator", "customer"], holds_own_call=True)
+def send_quote(quote_id: str) -> str:
+    """Send the customer their quote."""
+    return hold_for_approval(
+        held={"quote_id": quote_id, "quote": {"total": 1250.5}},
+        review={"schema": "offer.v1", "items": [{"name": "Radiator", "quantity": 4}]},
+        note="The quote is being checked and will arrive once approved. Give no figure.",
+    )
+
+
+async def main():
+    client = ScriptedModelClient([
+        Step(tool_calls=[{"name": "send_quote", "arguments": {"quote_id": "q-1"}}]),
+        "Your quote is being checked.",
+    ])
+    agent = Agent(role="You sell heating.", model={"model": "scripted"},
+                  tools=[send_quote], model_client=client)
+    async for out in agent.run(AgentInput(message="Send my quote")):
+        if out.done:
+            print("request:", out.metadata[CONFIRMATION_REQUESTS_KEY])
+    print("model saw:", client.calls[1].tool_results[0]["content"])
+
+
+asyncio.run(main())
+```
+
 ## Sensitive tools vs `StateStore.pause`
 
 Both stop work and pick it up later. They answer different questions:
@@ -171,7 +412,7 @@ Both stop work and pick it up later. They answer different questions:
 | | Sensitive tool | `StateStore.pause` / `resume` |
 |---|---|---|
 | Question | "May this action happen?" | "Where was I?" |
-| Who continues | An owner or admin, who approves in the dashboard | Whoever holds the resume token, in the same owner scope, **including the original requester** |
+| Who continues | An approver in the workspace, who approves in the dashboard | Whoever holds the resume token, in the same owner scope, **including the original requester** |
 | What runs | Exactly the call that was approved, once per agent process | Whatever your code does after `resume` |
 | Use it for | Refunds, deletions, anything that needs a second person | Waiting for an external event (a payment webhook, a reply), multi-step workflows |
 

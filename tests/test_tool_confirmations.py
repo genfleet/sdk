@@ -994,7 +994,7 @@ async def test_an_audit_failure_after_the_tool_ran_is_not_reported_as_failed(key
 
 def test_the_pending_text_is_pinned():
     assert _PENDING_RESULT == (
-        "Not run yet: this action needs approval from a workspace owner or admin. "
+        "Not run yet: this action needs approval from an approver in the workspace. "
         "An approval request was sent; the action runs once it is approved. "
         "Let the person you are talking to know it is waiting for approval."
     )
@@ -1002,7 +1002,7 @@ def test_the_pending_text_is_pinned():
 
 def test_the_refusal_and_outcome_notes_are_pinned():
     assert _PEER_REFUSAL == (
-        "Error: this tool needs an owner's approval and can't be used on a call from another agent."
+        "Error: this tool needs an approver's approval and can't be used on a call from another agent."
     )
     assert _APPROVAL_UNVERIFIED_NOTE == (
         "An approval arrived with this message but could not be verified, so the action did not run. "
@@ -1013,11 +1013,11 @@ def test_the_refusal_and_outcome_notes_are_pinned():
         "Let the person you are talking to know it did not run."
     )
     assert _approved_call_note("refund", True) == (
-        "A workspace owner or admin approved `refund`, and it has run (its result follows). "
+        "An approver in the workspace approved `refund`, and it has run (its result follows). "
         "Tell the person you are talking to what the result says."
     )
     assert _approved_call_note("refund", False) == (
-        "A workspace owner or admin approved `refund`, but it failed (the error follows), "
+        "An approver in the workspace approved `refund`, but it failed (the error follows), "
         "so it is not confirmed as done. Let the person you are talking to know it failed and was "
         "not confirmed as done, and that someone should check before they ask for it again."
     )

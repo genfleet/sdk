@@ -171,7 +171,10 @@ class ToolWrapper:
         audiences: Iterable[Audience] | None = None,
         slug: str | None = None,
         sensitive: bool = False,
+        holds_own_call: bool = False,
     ) -> None:
+        if sensitive and holds_own_call:
+            raise ValueError("a tool that holds its own call (holds_own_call=True) can't also be sensitive")
         self._fn = fn
         self._schema = schema
         #: Who the author offers the tool to: the default the
@@ -181,8 +184,15 @@ class ToolWrapper:
         #: platform's setting can name it before its function name is known.
         self.slug = slug
         #: The author's marking. A sensitive call doesn't run
-        #: until an owner or admin approves it; the platform's flag wins.
+        #: until an approver in the workspace approves it. The platform's flag
+        #: can also mark a tool sensitive (never unmark one).
         self.sensitive = sensitive
+        #: The author's marking: the tool's code decides when its call waits
+        #: for approval (``hold_for_approval``). The workspace's flag still
+        #: wins: a flagged tool is held before it runs, unless the workspace
+        #: named an approver for it. Only then does a marked tool run and hold
+        #: its own call.
+        self.holds_own_call = holds_own_call
         #: Parameters annotated `ToolContext`, filled at call time.
         self._context_params = _context_params(fn)
 
@@ -202,7 +212,10 @@ class ToolWrapper:
 
     def with_slug(self, slug: str) -> ToolWrapper:
         """A copy carrying ``slug``; the original is left untouched."""
-        return ToolWrapper(fn=self._fn, schema=self._schema, audiences=self.audiences, slug=slug, sensitive=self.sensitive)
+        return ToolWrapper(
+            fn=self._fn, schema=self._schema, audiences=self.audiences, slug=slug,
+            sensitive=self.sensitive, holds_own_call=self.holds_own_call,
+        )
 
     def schema(self) -> ToolSchema:
         return self._schema
@@ -301,6 +314,7 @@ def tool(
     customer_safe: bool | None = None,
     audiences: Iterable[Audience] | None = None,
     sensitive: bool = False,
+    holds_own_call: bool = False,
 ) -> ToolWrapper | Callable[[Callable[..., Any]], ToolWrapper]:
     """
     Decorator that turns any function into a ToolProtocol.
@@ -332,8 +346,16 @@ def tool(
     and removed in 1.0.
 
     ``sensitive=True``: the call doesn't run when the model
-    makes it. It waits for a workspace owner or admin to approve it, then runs
+    makes it. It waits for an approver in the workspace to approve it, then runs
     once in a follow-up turn. See :mod:`genfleet.sdk.confirmations`.
+
+    ``holds_own_call=True``: the tool decides in its own code when its call
+    waits for approval, with ``hold_for_approval``. A workspace that turns on
+    approval for the tool still has it held before it runs, with the model's
+    arguments, like any sensitive tool. Only when the workspace also names an
+    approver for the tool does the tool run and hold its own call. So the
+    approved run can arrive without ``held`` (``approved_call().held`` is
+    None): handle it. It can't be combined with ``sensitive=True``.
     """
 
     def _wrap(f: Callable[..., Any]) -> ToolWrapper:
@@ -343,7 +365,9 @@ def tool(
         # Resolved here, so a deprecation warning points at the decorated
         # definition (two frames up), not at this module.
         resolved = _resolve_audiences(audiences, customer_safe, stacklevel=2)
-        return ToolWrapper(fn=f, schema=schema, audiences=resolved, sensitive=sensitive)
+        return ToolWrapper(
+            fn=f, schema=schema, audiences=resolved, sensitive=sensitive, holds_own_call=holds_own_call
+        )
 
     if fn is not None:
         return _wrap(fn)
