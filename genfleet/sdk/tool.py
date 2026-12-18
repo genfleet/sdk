@@ -184,11 +184,15 @@ class ToolWrapper:
         #: platform's setting can name it before its function name is known.
         self.slug = slug
         #: The author's marking. A sensitive call doesn't run
-        #: until an approver in the workspace approves it; the platform's flag wins.
+        #: until an approver in the workspace approves it. The platform's flag
+        #: can also mark a tool sensitive (never unmark one), except that it
+        #: does not hold a `holds_own_call` tool.
         self.sensitive = sensitive
         #: The author's marking: the tool's code decides when its call waits
         #: for approval (``hold_for_approval``), so the dispatcher never holds
-        #: it, even when the platform's flag marks it sensitive.
+        #: it, even when the platform's flag marks it sensitive: for this tool
+        #: the flag does not force a hold. A flagged call that returns without
+        #: holding is logged and marked in the audit trail.
         self.holds_own_call = holds_own_call
         #: Parameters annotated `ToolContext`, filled at call time.
         self._context_params = _context_params(fn)
@@ -348,7 +352,10 @@ def tool(
 
     ``holds_own_call=True``: the tool decides in its own code when its call
     waits for approval, with ``hold_for_approval``. It always runs when the
-    model calls it, even when the workspace marked it sensitive. It can't be
+    model calls it, even when the workspace marked it sensitive: the
+    workspace's mark does not hold it, the tool's code does. A call that
+    returns without holding while the workspace's mark is on is logged as a
+    warning and marked on its ``tool.result`` audit event. It can't be
     combined with ``sensitive=True``.
     """
 

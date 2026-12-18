@@ -64,7 +64,7 @@ from genfleet.sdk import (
     HoldError,
     MAX_HELD_BYTES,
     MAX_REVIEW_BYTES,
-    review_digest,
+    HELD_ARGUMENT,
     canonical_json,
     sign_approved_call,
     # Memory, skills & workflow state

@@ -19,6 +19,7 @@ from .confirmations import (
     APPROVED_CALL_KEY,
     APPROVED_CALL_RESULT_KEY,
     CONFIRMATION_REQUESTS_KEY,
+    HELD_ARGUMENT,
     MAX_HELD_BYTES,
     MAX_REVIEW_BYTES,
     PEER_TURN_KEY,
@@ -28,7 +29,6 @@ from .confirmations import (
     approved_call,
     canonical_json,
     hold_for_approval,
-    review_digest,
     sign_approved_call,
 )
 from .connections import ConnectionCallError, ConnectionResponse, call_connection
@@ -187,7 +187,7 @@ __all__ = [
     "MAX_REVIEW_BYTES",
     "approved_call",
     "hold_for_approval",
-    "review_digest",
+    "HELD_ARGUMENT",
     "may_offer",
     "tool_audiences_of",
     "TOOL_AUDIENCES_METADATA_KEY",

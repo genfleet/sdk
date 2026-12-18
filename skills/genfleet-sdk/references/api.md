@@ -320,25 +320,26 @@ class ToolWrapper:
 ```python
 def hold_for_approval(held: dict, review: dict | None = None, note: str | None = None) -> str: ...
 def approved_call() -> ApprovedCall | None: ...
-def review_digest(review) -> str: ...        # sha256 hex of canonical_json(review)
 
 @dataclass(frozen=True)
 class ApprovedCall:
     confirmation_id: str
     tool: str                    # the tool's key: slug key or name
     arguments: dict              # as approved, `held` included
-    held: dict | None            # property: what the tool passed to hold_for_approval
+    held: dict | None            # property: a copy of what the tool passed to hold_for_approval
 
 class HoldError(ValueError): ...
-MAX_HELD_BYTES = 16 * 1024       # `held`, and the model's arguments plus `held`
+MAX_HELD_BYTES = 16 * 1024       # the call's whole arguments: the model's plus `held`
+HELD_ARGUMENT = "held"           # the reserved argument name
 MAX_REVIEW_BYTES = 64 * 1024     # `review`
 ```
 
 - Call `hold_for_approval` inside a tool and return its result (the text for the model: `note`, or a generic pending text). The turn's final metadata then carries `{"tool", "arguments": {**model_arguments, "held": held}, "review"}` under `CONFIRMATION_REQUESTS_KEY` (`review` only when given). The model, the tool events and the saved conversation never contain `held` or `review`. The tool event has `ok: false`, `status: "pending"`.
 - On the approved follow-up turn `Agent` calls the same tool with the model's arguments (without `held`). `approved_call()` is non-`None` only inside that one call.
-- `held` and `review` are plain JSON objects, measured as `canonical_json`. Too large, not plain JSON, a NUL character, or a key named `__proto__` / `constructor` / `prototype` raises `HoldError`.
-- Nothing is requested (the model gets an error text, `ok: false`) on a call from another agent, when the model's call has an argument named `held`, or when the model's arguments plus `held` exceed 16 KB. A sensitive tool's call with a model-written `held` is refused the same way.
-- `RuntimeError` outside a tool call run by `Agent`, on a second hold in one call, and inside the approved run.
+- `held` and `review` are plain JSON objects, measured as `canonical_json` and copied when the hold is made. Too large (`held` plus the model's arguments over 16 KB, `review` over 64 KB), not plain JSON, an integer beyond ±(2^53 − 1), NaN or an infinity, a NUL character, or a key named `__proto__` / `constructor` / `prototype` raises `HoldError`.
+- Nothing is requested (the model gets an error text, `ok: false`) on a call from another agent, when the model's call has an argument named `held`, or when the model's own arguments can't be sent (not plain JSON, or over 16 KB by themselves). A sensitive tool's call with a model-written `held` is refused the same way.
+- `RuntimeError` outside a tool call run by `Agent` (including a task still running after the tool returned), on a second hold in one call, and inside the approved run.
+- A `holds_own_call` tool the workspace marked sensitive that returns without holding is logged as a warning and gets `unheld_while_flagged: true` on its `tool.result` audit event.
 - `customer_safe=True` - **deprecated since 0.18, removed in 1.0.** Meant both audiences; emits `DeprecationWarning`. Passing it together with `audiences` raises `ValueError`. `ToolWrapper.customer_safe` is a read-only property (true when the audience is both) and assigning to it is deprecated.
 - `name` / `description` default to the function name and docstring.
 - A parameter annotated `ToolContext` (also `ToolContext | None`, `Optional[ToolContext]`) is filled by the wrapper and left out of the JSON schema.

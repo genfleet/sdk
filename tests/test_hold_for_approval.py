@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import logging
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 
@@ -26,7 +28,6 @@ from genfleet.sdk import (
     canonical_json,
     confirmations,
     hold_for_approval,
-    review_digest,
     sign_approved_call,
     tool,
 )
@@ -40,6 +41,8 @@ from genfleet.sdk.confirmations import (
     HELD_ARGUMENT,
     PEER_TURN_KEY,
     _approved_call_note,
+    _js_number,
+    _review_digest as review_digest,
 )
 from genfleet.sdk.tool import wrap_tool
 
@@ -344,11 +347,32 @@ def test_the_limits_are_16_and_64_kb():
     assert MAX_REVIEW_BYTES == 64 * 1024
 
 
-def test_held_of_exactly_the_limit_is_accepted_and_one_byte_more_is_not():
-    at = _of_size(MAX_HELD_BYTES - len(canonical_json({"held": {}})) + 2)
-    assert len(canonical_json({"held": at})) == MAX_HELD_BYTES
-    text, scope = _in_a_call(lambda: hold_for_approval(held=at))
-    assert text == _PENDING_RESULT and scope.hold.held == at
+@pytest.mark.asyncio
+async def test_arguments_of_exactly_the_limit_are_held_and_one_byte_more_raises():
+    # The 16 KB limit is on the call's whole arguments: the model's, plus `held`.
+    room = MAX_HELD_BYTES - len(canonical_json({"quote_id": "q-1", "held": {"x": ""}}))
+    hold_with.update(held={"x": "a" * room}, review=None)
+    model = _Model(_call_round("send_quote", quote_id="q-1"), _DONE)
+    outputs = await _run(_agent(model, tools=[send_quote]))
+    assert len(canonical_json(_requests(outputs)[0]["arguments"])) == MAX_HELD_BYTES
+
+    hold_with.update(held={"x": "a" * (room + 1)})
+    model = _Model(_call_round("send_quote", quote_id="q-1"), _DONE)
+    with pytest.raises(HoldError, match="16385 bytes together"):
+        await _run(_agent(model, tools=[send_quote]))
+
+
+@pytest.mark.asyncio
+async def test_held_of_exactly_its_own_limit_raises_to_the_author_inside_a_call():
+    # `held` alone fits, but `{"held": ...}` and the model's arguments do not:
+    # the author is told, not the model.
+    hold_with.update(held=_of_size(MAX_HELD_BYTES), review=None)
+    model = _Model(_call_round("send_quote", quote_id="q-1"), _DONE)
+    with pytest.raises(HoldError, match="together"):
+        await _run(_agent(model, tools=[send_quote]))
+
+
+def test_held_larger_than_its_limit_raises():
     with pytest.raises(HoldError, match="held is 16385 bytes"):
         _in_a_call(lambda: hold_for_approval(held=_of_size(MAX_HELD_BYTES, 1)))
 
@@ -367,10 +391,25 @@ def test_sizes_are_measured_in_utf8_bytes_not_characters():
 
 
 @pytest.mark.asyncio
-async def test_held_that_fits_alone_but_not_with_the_models_arguments_requests_nothing():
-    hold_with.update(held=_of_size(MAX_HELD_BYTES - 100), review=None)
-    model = _Model(_call_round("send_quote", quote_id="q" * 200), _DONE)
-    outputs = await _run(_agent(model, tools=[send_quote]))
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"quote_id": "q" * (MAX_HELD_BYTES + 1)},
+        {"quote_id": "nul\x00"},
+        {"quote_id": "q-1", "extra": {"__proto__": {"x": 1}}},
+        {"quote_id": "q-1", "extra": 2**64},
+        {"quote_id": "q-1", "extra": float("nan")},
+        {"quote_id": "q-1", "extra": "\ud800"},
+    ],
+    ids=["too large", "NUL", "__proto__", "big integer", "NaN", "lone surrogate"],
+)
+async def test_model_arguments_that_cannot_be_sent_request_nothing_and_tell_the_model(arguments):
+    @tool
+    def loose(quote_id: str = "", extra: object = None) -> str:
+        return hold_for_approval(held=QUOTE, note=NOTE)
+
+    model = _Model([AgentOutput(tool_calls=[ToolCall(id="t1", name="loose", arguments=arguments)])], _DONE)
+    outputs = await _run(_agent(model, tools=[loose]))
     assert _requests(outputs) == []
     assert _tool_messages(model) == [_UNHOLDABLE_ARGUMENTS]
     assert _events(outputs, "tool_result")[0]["ok"] is False
@@ -394,6 +433,10 @@ async def test_held_that_fits_alone_but_not_with_the_models_arguments_requests_n
         {"constructor": 1},
         {"a": [{"prototype": 1}]},
         {"a": "\ud800"},
+        {"a": 2**53},
+        {"a": -(2**53)},
+        {"a": [2**64]},
+        {"a": float("-inf")},
     ],
 )
 def test_held_and_review_must_be_plain_json_objects(bad):
@@ -407,6 +450,53 @@ def test_held_and_review_must_be_plain_json_objects(bad):
 def test_a_note_is_a_non_empty_string_or_none(note):
     with pytest.raises(HoldError):
         _in_a_call(lambda: hold_for_approval(held=QUOTE, note=note))
+
+
+def test_the_largest_safe_integers_are_accepted():
+    held = {"a": 2**53 - 1, "b": -(2**53 - 1)}
+    _, scope = _in_a_call(lambda: hold_for_approval(held=held))
+    assert scope.hold.held == held
+
+
+@pytest.mark.parametrize(
+    ("number", "written"),
+    [
+        (1250.0, "1250"), (1250.5, "1250.5"), (-0.1, "-0.1"), (0.0, "0"),
+        (1e16, "10000000000000000"), (1e20, "100000000000000000000"), (1e21, "1e+21"), (1.5e21, "1.5e+21"),
+        (1e-5, "0.00001"), (1e-6, "0.000001"), (1e-7, "1e-7"), (1.5e-7, "1.5e-7"),
+        (0.1 + 0.2, "0.30000000000000004"), (5e-324, "5e-324"),
+    ],
+)
+def test_numbers_are_also_measured_as_javascript_writes_them(number, written):
+    assert _js_number(number) == written
+
+
+def test_a_payload_within_the_limit_only_as_python_writes_it_is_refused():
+    # 1e16 is 5 bytes here and 17 where the limit is checked again.
+    numbers = [1e16] * 2000
+    assert len(canonical_json({"n": numbers})) < MAX_HELD_BYTES
+    with pytest.raises(HoldError, match="held is"):
+        _in_a_call(lambda: hold_for_approval(held={"n": numbers}))
+
+
+@pytest.mark.asyncio
+async def test_held_and_review_are_copied_when_the_hold_is_made():
+    @tool
+    def mutating(quote_id: str = "") -> str:
+        held, review = {"ok": 1, "lines": [1]}, {"schema": "s", "items": []}
+        text = hold_for_approval(held=held, review=review)
+        held["evil"] = "x" * 100_000
+        held["__proto__"] = {}
+        held["lines"].append(2)
+        review["items"].append("x" * 100_000)
+        return text
+
+    model = _Model(_call_round("mutating", quote_id="q-1"), _DONE)
+    outputs = await _run(_agent(model, tools=[mutating]))
+    assert _requests(outputs) == [
+        {"tool": "mutating", "arguments": {"quote_id": "q-1", "held": {"ok": 1, "lines": [1]}},
+         "review": {"schema": "s", "items": []}}
+    ]
 
 
 def test_hold_error_is_a_value_error():
@@ -541,6 +631,59 @@ async def test_an_approved_dispatcher_held_call_has_no_held():
     assert call is not None and call.held is None and call.confirmation_id == "c-1"
 
 
+@pytest.mark.asyncio
+async def test_a_task_the_approved_run_started_loses_the_approved_call_when_the_run_returns():
+    late: dict = {}
+
+    @tool(name="send_quote")
+    async def spawning(quote_id: str = "") -> str:
+        async def later() -> None:
+            await asyncio.sleep(0.01)
+            late["approved"] = approved_call()
+
+        late["during"] = approved_call()
+        late["task"] = asyncio.create_task(later())
+        return "quote_sent"
+
+    meta = {APPROVED_CALL_KEY: _approved("send_quote", {"quote_id": "q-1", "held": QUOTE})}
+    outputs = await _run(_agent(_Model(_DONE), tools=[spawning]), meta)
+    await late["task"]
+    assert late["during"].held == QUOTE
+    assert late["approved"] is None
+    assert outputs[-1].metadata == {APPROVED_CALL_RESULT_KEY: "ran"}
+
+
+@pytest.mark.asyncio
+async def test_a_hold_from_a_task_after_the_call_returned_raises_and_requests_nothing():
+    late: dict = {}
+
+    @tool
+    async def spawning(quote_id: str = "") -> str:
+        async def later() -> None:
+            await asyncio.sleep(0.01)
+            try:
+                late["hold"] = hold_for_approval(held=QUOTE)
+            except RuntimeError as exc:
+                late["hold"] = exc
+
+        late["task"] = asyncio.create_task(later())
+        return "ran"
+
+    model = _Model(_call_round("spawning", quote_id="q-1"), _DONE)
+    outputs = await _run(_agent(model, tools=[spawning]))
+    await late["task"]
+    assert isinstance(late["hold"], RuntimeError)
+    assert _requests(outputs) == []
+    assert _tool_messages(model) == ["ran"]
+
+
+def test_held_is_a_copy_so_the_approved_arguments_cannot_be_changed_through_it():
+    call = ApprovedCall("c", "t", {"held": {"quote": {"total": 1}}})
+    call.held["quote"]["total"] = 2
+    assert call.arguments == {"held": {"quote": {"total": 1}}}
+    assert call.held == {"quote": {"total": 1}}
+
+
 def test_held_that_is_not_an_object_reads_as_none():
     assert ApprovedCall("c", "t", {"held": "text"}).held is None
     assert ApprovedCall("c", "t", {}).held is None
@@ -597,6 +740,55 @@ async def test_a_self_holding_tool_runs_and_holds_its_own_call_when_the_platform
     assert [name for name, _, _ in ran] == ["send_offer"]
     assert _requests(outputs) == [{"tool": "send_offer", "arguments": {"quote_id": "q-1", "held": QUOTE}}]
     assert _tool_messages(model) == [NOTE]
+
+
+@pytest.mark.asyncio
+async def test_a_flagged_self_holding_tool_that_does_not_hold_is_logged_and_marked_in_the_audit(monkeypatch, caplog):
+    model = _Model(_call_round("send_offer", quote_id="q-1", direct=True), _DONE)
+    agent = _agent(model, tools=[send_offer])
+    auditor = _Auditor()
+    monkeypatch.setattr(agent, "_auditor", auditor)
+    with caplog.at_level(logging.WARNING):
+        outputs = await _run(agent, {SENSITIVE_TOOLS_KEY: {"send_offer": True}})
+    assert _tool_messages(model) == ["offer sent"] and _requests(outputs) == []
+    result = next(kw for kind, kw in auditor.events if kind == "tool.result")
+    assert result["data"]["unheld_while_flagged"] is True
+    assert any("ran without holding" in r.getMessage() and "send_offer" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("flags", "arguments"),
+    [({}, {"direct": True}), ({"send_offer": True}, {})],
+    ids=["not flagged, not held", "flagged and held"],
+)
+async def test_no_bypass_is_reported_when_there_is_none(flags, arguments, monkeypatch, caplog):
+    model = _Model(_call_round("send_offer", quote_id="q-1", **arguments), _DONE)
+    agent = _agent(model, tools=[send_offer])
+    auditor = _Auditor()
+    monkeypatch.setattr(agent, "_auditor", auditor)
+    with caplog.at_level(logging.WARNING):
+        await _run(agent, {SENSITIVE_TOOLS_KEY: flags})
+    result = next(kw for kind, kw in auditor.events if kind == "tool.result")
+    assert "unheld_while_flagged" not in result["data"]
+    assert not any("ran without holding" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_the_approved_run_of_a_flagged_self_holding_tool_is_not_a_bypass(monkeypatch, caplog):
+    agent = _agent(_Model(_DONE), tools=[send_offer])
+    auditor = _Auditor()
+    monkeypatch.setattr(agent, "_auditor", auditor)
+    meta = {
+        SENSITIVE_TOOLS_KEY: {"send_offer": True},
+        APPROVED_CALL_KEY: _approved("send_offer", {"quote_id": "q-1", "held": QUOTE}),
+    }
+    with caplog.at_level(logging.WARNING):
+        outputs = await _run(agent, meta)
+    assert outputs[-1].metadata == {APPROVED_CALL_RESULT_KEY: "ran"}
+    result = next(kw for kind, kw in auditor.events if kind == "tool.result")
+    assert "unheld_while_flagged" not in result["data"]
+    assert not any("ran without holding" in r.getMessage() for r in caplog.records)
 
 
 @pytest.mark.asyncio
@@ -662,7 +854,8 @@ def test_exports():
 
     for name in (
         "hold_for_approval", "approved_call", "ApprovedCall", "HoldError",
-        "MAX_HELD_BYTES", "MAX_REVIEW_BYTES", "review_digest",
+        "MAX_HELD_BYTES", "MAX_REVIEW_BYTES", "HELD_ARGUMENT",
     ):
         assert name in sdk.__all__ and getattr(sdk, name) is getattr(confirmations, name)
     assert HELD_ARGUMENT == "held"
+    assert not hasattr(sdk, "review_digest")

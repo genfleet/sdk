@@ -726,24 +726,21 @@ class Agent:
                 for tc in tool_calls_batch:
                     status: str | None = None
                     flagged = tc.name in offered and tc.name in sensitive
+                    # The author's mark: the tool's code holds its own call.
+                    marked = tc.name in offered and self._holds_own_call(tc.name)
                     if flagged and peer_turn:
                         # Not run: a peer can't be approved for.
                         result, ok = _PEER_REFUSAL, False
-                    elif flagged and not self._holds_own_call(tc.name):
-                        # Not run: it waits for an approver. `held` is for a
-                        # tool's own code, so a call the model wrote with it
-                        # is never sent for approval.
-                        if HELD_ARGUMENT in tc.arguments:
-                            result, ok = _RESERVED_ARGUMENT, False
-                        else:
-                            requests.append({"tool": self._key_of(tc.name), "arguments": tc.arguments})
-                            result, ok, status = _PENDING_RESULT, False, "pending"
-                    elif HELD_ARGUMENT in tc.arguments and self._holds_own_call(tc.name) and tc.name in offered:
-                        # Refused before it runs: the tool takes no such
-                        # argument, so running it would only raise.
+                    elif (flagged or marked) and HELD_ARGUMENT in tc.arguments:
+                        # Not run: `held` is for a tool's own code, so a call
+                        # the model wrote with it is never sent for approval.
                         result, ok = _RESERVED_ARGUMENT, False
+                    elif flagged and not marked:
+                        # Not run: it waits for an approver.
+                        requests.append({"tool": self._key_of(tc.name), "arguments": tc.arguments})
+                        result, ok, status = _PENDING_RESULT, False, "pending"
                     else:
-                        scope = _CallScope(arguments=tc.arguments, peer_turn=peer_turn)
+                        scope = _CallScope(arguments=tc.arguments, peer_turn=peer_turn, flagged=flagged)
                         result, ok = await self._audited_dispatch(
                             tc, offered, input, invocation_id, session_id,
                             allowed_skills=set(allowed_skills), tool_turn=tool_turn, call_scope=scope,
@@ -1048,17 +1045,35 @@ class Agent:
         finally:
             _call_scope.reset(held_scope)
             _tool_turn_var.reset(scope)
+            # Closed as well as reset: a task the tool started copied the
+            # context, so it would otherwise keep the approved call.
+            approved_run = call_scope is not None and call_scope.approved is not None
+            if call_scope is not None:
+                call_scope.close()
+        unheld_while_flagged = False
         if call_scope is not None:
             if call_scope.refusal is not None:
                 result, ok = call_scope.refusal, False
             elif call_scope.hold is not None:
                 result, ok = call_scope.hold.note or _PENDING_RESULT, False
+            elif call_scope.flagged and not approved_run:
+                # The workspace asked for approval on this tool, and its code
+                # (`holds_own_call`) chose to answer without one.
+                unheld_while_flagged = True
+                log.warning(
+                    "tool %s is marked as needing approval by the workspace and ran without holding its call",
+                    tc.name,
+                )
         if auditor:
             await auditor.emit(
                 "tool.result",
                 invocation_id=invocation_id,
                 session_id=session_id,
-                data={"tool_name": tc.name, "result": auditor.truncate(self._public_tool_result(tc.name, result, ok))},
+                data={
+                    "tool_name": tc.name,
+                    "result": auditor.truncate(self._public_tool_result(tc.name, result, ok)),
+                    **({"unheld_while_flagged": True} if unheld_while_flagged else {}),
+                },
                 latency_ms=(time.monotonic() - tool_start) * 1000,
             )
         return result, ok

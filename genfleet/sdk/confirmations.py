@@ -59,7 +59,9 @@ included. That is the only place a tool may trust ``held`` from:
   signature.
 - ``review`` is what the approver reads. It does not come back with the
   approved call. The platform binds it to the approval through the signed
-  ``args_hash``, which covers :func:`review_digest` of it.
+  ``args_hash``, which covers a digest of the ``review`` it recorded.
+- ``held`` and ``review`` are copied when the hold is made, so the checks
+  cover exactly what is sent.
 
 Sizes, as :func:`canonical_json`: ``held`` at most :data:`MAX_HELD_BYTES`,
 the call's whole ``arguments`` (the model's plus ``held``) at most the same,
@@ -67,21 +69,26 @@ and ``review`` at most :data:`MAX_REVIEW_BYTES`.
 
 A tool marked ``@tool(holds_own_call=True)`` is never held by the dispatcher,
 even when the platform's flags mark it sensitive: its code decides when to
-hold. On a peer turn such a flagged tool is refused like any sensitive tool,
+hold. When such a flagged tool returns without holding, ``Agent`` logs a
+warning and marks the call's ``tool.result`` audit event
+(``unheld_while_flagged``), so the bypass can be seen. On a peer turn such a flagged tool is refused like any sensitive tool,
 and :func:`hold_for_approval` on a peer turn gives the peer refusal and
 requests nothing.
 """
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any, Literal
 
 #: ``AgentInput.metadata``: the platform's per-tool sensitive flags, ``{key: bool}``.
@@ -108,7 +115,7 @@ _PENDING_RESULT = (
     "An approval request was sent; the action runs once it is approved. "
     "Let the person you are talking to know it is waiting for approval."
 )
-_PEER_REFUSAL = "Error: this tool needs an owner's approval and can't be used on a call from another agent."
+_PEER_REFUSAL = "Error: this tool needs an approver's approval and can't be used on a call from another agent."
 #: Added to the system prompt: the approval that came with the turn could not be verified.
 _APPROVAL_UNVERIFIED_NOTE = (
     "An approval arrived with this message but could not be verified, so the action did not run. "
@@ -153,6 +160,9 @@ _UNHOLDABLE_ARGUMENTS = (
     "Nothing was sent for approval."
 )
 
+#: The largest integer that survives JSON on the way (2**53 - 1).
+_MAX_SAFE_INTEGER = 2**53 - 1
+
 #: Keys the platform refuses at any depth of a request.
 _FORBIDDEN_KEYS = frozenset({"__proto__", "constructor", "prototype"})
 
@@ -187,16 +197,13 @@ def sign_approved_call(call: dict[str, Any], key: str | bytes) -> str:
     return hmac.new(secret, payload, hashlib.sha256).hexdigest()
 
 
-def review_digest(review: Any) -> str:
+def _review_digest(review: Any) -> str:
     """The hex sha256 of ``review``'s :func:`canonical_json`.
 
-    The platform binds an approval to a hash that covers a digest of the
-    ``review`` it recorded, and that hash (``args_hash``) is part of what an
-    approved call's signature covers. The platform computes its own digest
-    from its own copy: this function is the same construction for your tests
-    and logs, not a value the platform compares. The two can differ for a
-    float with a whole value (``1250.0`` is written ``1250`` by the
-    platform), so use integers, or strings, for amounts you want to match.
+    Informational: the construction the platform uses to bind an approval to
+    the ``review`` it recorded (its hash, ``args_hash``, covers that digest
+    and is part of what an approved call's signature covers). The platform
+    hashes its own copy and compares nothing with this value.
     """
     return hashlib.sha256(canonical_json(review)).hexdigest()
 
@@ -213,9 +220,10 @@ class ApprovedCall:
     @property
     def held(self) -> dict[str, Any] | None:
         """What the tool's code passed to :func:`hold_for_approval`, or None
-        for a call the dispatcher held (a sensitive tool)."""
+        for a call the dispatcher held (a sensitive tool). A copy each time:
+        changing it does not change the approved ``arguments``."""
         held = self.arguments.get(HELD_ARGUMENT)
-        return held if isinstance(held, dict) else None
+        return copy.deepcopy(held) if isinstance(held, dict) else None
 
 
 class HoldError(ValueError):
@@ -236,11 +244,20 @@ class _CallScope:
     #: The arguments the model wrote (on the approved run, without ``held``).
     arguments: dict[str, Any] = field(default_factory=dict)
     peer_turn: bool = False
+    #: The workspace's flags mark this tool sensitive (it runs because it holds its own call).
+    flagged: bool = False
     #: Set only while the approved call itself runs.
     approved: ApprovedCall | None = None
     hold: _Hold | None = None
     #: The call asked to hold but nothing may be requested; what the model is told.
     refusal: str | None = None
+    #: The dispatch is over. A task the tool left running still holds this
+    #: scope, so it is closed, not only taken out of the context.
+    closed: bool = False
+
+    def close(self) -> None:
+        self.approved = None
+        self.closed = True
 
 
 _call_scope: ContextVar[_CallScope | None] = ContextVar("genfleet_sdk_call_scope", default=None)
@@ -250,9 +267,11 @@ def approved_call() -> ApprovedCall | None:
     """The approved call this tool call is the run of, or None.
 
     Not None only inside the one tool call ``Agent`` runs first on an approved
-    follow-up turn, after it verified the platform's signature. Every other
-    call, in that turn or any other, gets None. ``.held`` is what the tool
-    passed to :func:`hold_for_approval` when it asked.
+    follow-up turn, after it verified the platform's signature, and only
+    until that call returns: a task the tool started gets None once the tool
+    has returned. Every other call, in that turn or any other, gets None.
+    ``.held`` is what the tool passed to :func:`hold_for_approval` when it
+    asked.
     """
     scope = _call_scope.get()
     return scope.approved if scope is not None else None
@@ -272,75 +291,135 @@ def hold_for_approval(
     ``held`` or ``review``. Once approved, the tool is called again with the
     model's arguments, and :func:`approved_call` gives it ``held`` back.
 
-    ``held`` and ``review`` are JSON objects (dicts of plain JSON values).
-    ``held`` is at most :data:`MAX_HELD_BYTES` and ``review`` at most
-    :data:`MAX_REVIEW_BYTES` as :func:`canonical_json`; `HoldError` otherwise.
-    One call holds once.
+    ``held`` and ``review`` are JSON objects (dicts of plain JSON values), and
+    both are **copied here**: a change made to either afterwards is not sent.
+    `HoldError` when one is not plain JSON, when ``held`` is larger than
+    :data:`MAX_HELD_BYTES` or ``review`` than :data:`MAX_REVIEW_BYTES`, or
+    when ``held`` and the model's arguments together are larger than
+    :data:`MAX_HELD_BYTES` (the limit is on the call's whole arguments, so
+    leave room for the model's). One call holds once.
 
     Nothing is requested, and the returned text says so to the model, when
     the turn came from another agent, when the model's call has an argument
-    named ``held``, or when the model's own arguments leave no room for
-    ``held`` within :data:`MAX_HELD_BYTES`.
+    named ``held``, or when the model's own arguments can't be sent (not plain
+    JSON, or larger than the limit on their own).
 
-    Raises `RuntimeError` outside a tool call run by ``Agent``, and inside the
-    approved run itself (it is already approved).
+    Raises `RuntimeError` outside a tool call run by ``Agent`` (a task still
+    running after the tool returned is outside it), and inside the approved
+    run itself (it is already approved).
     """
     scope = _call_scope.get()
-    if scope is None:
+    if scope is None or scope.closed:
         raise RuntimeError("hold_for_approval works only inside a tool call that Agent runs")
     if scope.approved is not None:
         raise RuntimeError("hold_for_approval can't be used in the approved run of a call")
     if scope.hold is not None or scope.refusal is not None:
         raise RuntimeError("hold_for_approval was already called for this tool call")
-    _bounded_object("held", held, MAX_HELD_BYTES)
+    held = _bounded_object("held", held, MAX_HELD_BYTES)
     if review is not None:
-        _bounded_object("review", review, MAX_REVIEW_BYTES)
+        review = _bounded_object("review", review, MAX_REVIEW_BYTES)
     if note is not None and not (isinstance(note, str) and note.strip()):
         raise HoldError("note must be a non-empty string, or None")
     if scope.peer_turn:
         scope.refusal = _PEER_REFUSAL
     elif HELD_ARGUMENT in scope.arguments:
         scope.refusal = _RESERVED_ARGUMENT
-    elif not _fits({**scope.arguments, HELD_ARGUMENT: held}, MAX_HELD_BYTES):
+    elif not _sendable(scope.arguments):
         scope.refusal = _UNHOLDABLE_ARGUMENTS
     else:
+        size = _wire_size({**scope.arguments, HELD_ARGUMENT: held})
+        if size > MAX_HELD_BYTES:
+            raise HoldError(
+                f"held and the call's own arguments are {size} bytes together as canonical JSON; "
+                f"the limit on a call's arguments is {MAX_HELD_BYTES}"
+            )
         scope.hold = _Hold(held=held, review=review, note=note)
         return note or _PENDING_RESULT
     return scope.refusal
 
 
-def _bounded_object(name: str, value: Any, limit: int) -> None:
+def _sendable(arguments: dict[str, Any]) -> bool:
+    """Whether the model's own arguments can go into a request at all."""
+    try:
+        return _is_plain_json(arguments) and _wire_size(arguments) <= MAX_HELD_BYTES
+    except (TypeError, ValueError, RecursionError):  # a lone surrogate
+        return False
+
+
+def _bounded_object(name: str, value: Any, limit: int) -> dict[str, Any]:
+    """A copy of ``value`` as the platform will receive it, or `HoldError`."""
     if not isinstance(value, dict):
         raise HoldError(f"{name} must be a JSON object (a dict)")
     if not _is_plain_json(value):
         raise HoldError(
             f"{name} must be plain JSON: dicts with string keys, lists, strings, finite numbers, "
-            "booleans and None, with no NUL character and no key named "
-            + ", ".join(sorted(_FORBIDDEN_KEYS))
+            f"integers within ±{_MAX_SAFE_INTEGER}, booleans and None, with no NUL character and "
+            "no key named " + ", ".join(sorted(_FORBIDDEN_KEYS))
         )
     try:
-        size = len(canonical_json(value))
+        size = _wire_size(value)
+        snapshot = json.loads(canonical_json(value))
     except (TypeError, ValueError, RecursionError) as exc:  # a lone surrogate
         raise HoldError(f"{name} has no canonical JSON form") from exc
     if size > limit:
         raise HoldError(f"{name} is {size} bytes as canonical JSON; the limit is {limit}")
+    return snapshot
 
 
-def _fits(value: Any, limit: int) -> bool:
-    try:
-        return len(canonical_json(value)) <= limit
-    except (TypeError, ValueError, RecursionError):  # not JSON, NaN, a lone surrogate
-        return False
+def _wire_size(value: Any) -> int:
+    """``value``'s size in bytes, by the larger of the two measures it is held to.
+
+    The limits are checked twice on the way: on :func:`canonical_json`, and on
+    the same form with numbers written the way JavaScript writes them
+    (``1250.0`` as ``1250``, ``1e-05`` as ``0.00001``, ``1e+16`` as
+    ``10000000000000000``). Whichever is longer counts here, so a payload
+    this accepts is not refused further on for its size.
+    """
+    return max(len(canonical_json(value)), len(_js_json(value).encode("utf-8")))
+
+
+def _js_json(value: Any) -> str:
+    if isinstance(value, dict):
+        return "{" + ",".join(f"{json.dumps(k, ensure_ascii=False)}:{_js_json(value[k])}" for k in sorted(value)) + "}"
+    if isinstance(value, list):
+        return "[" + ",".join(_js_json(v) for v in value) + "]"
+    if isinstance(value, float):
+        return _js_number(value)
+    return json.dumps(value, ensure_ascii=False, allow_nan=False)
+
+
+def _js_number(number: float) -> str:
+    """A finite float as JavaScript's ``String(number)`` writes it."""
+    if number == 0:
+        return "0"
+    sign, digits, exponent = Decimal(repr(number)).as_tuple()
+    text = "".join(map(str, digits)).rstrip("0") or "0"
+    exponent += len(digits) - len(text)
+    point = len(text) + exponent  # where the decimal point falls, counted from the first digit
+    if 0 < point <= 21:
+        body = text.ljust(point, "0") if point >= len(text) else f"{text[:point]}.{text[point:]}"
+    elif -6 < point <= 0:
+        body = "0." + "0" * -point + text
+    else:
+        mantissa = text[0] + ("." + text[1:] if len(text) > 1 else "")
+        body = f"{mantissa}e{'+' if point > 0 else '-'}{abs(point - 1)}"
+    return ("-" if sign else "") + body
 
 
 def _is_plain_json(value: Any, depth: int = 0) -> bool:
-    """Whether ``value`` survives the trip unchanged: what is sent is what comes back."""
+    """Whether ``value`` survives the trip unchanged: what is sent is what comes back.
+
+    An integer beyond ±(2**53 - 1) does not (it is rounded on the way), nor
+    does a NaN or an infinity, a NUL character, or a key the platform refuses.
+    """
     if depth > 64:
         return False
-    if value is None or isinstance(value, bool | int):
+    if value is None or isinstance(value, bool):
         return True
+    if isinstance(value, int):
+        return abs(value) <= _MAX_SAFE_INTEGER
     if isinstance(value, float):
-        return value == value and value not in (float("inf"), float("-inf"))
+        return math.isfinite(value)
     if isinstance(value, str):
         return "\x00" not in value
     if isinstance(value, list):

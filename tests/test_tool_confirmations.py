@@ -1002,7 +1002,7 @@ def test_the_pending_text_is_pinned():
 
 def test_the_refusal_and_outcome_notes_are_pinned():
     assert _PEER_REFUSAL == (
-        "Error: this tool needs an owner's approval and can't be used on a call from another agent."
+        "Error: this tool needs an approver's approval and can't be used on a call from another agent."
     )
     assert _APPROVAL_UNVERIFIED_NOTE == (
         "An approval arrived with this message but could not be verified, so the action did not run. "

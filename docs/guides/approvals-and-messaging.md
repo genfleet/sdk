@@ -119,7 +119,7 @@ is **refused outright**, and no approval request is made, because nobody can
 approve a call on another agent's behalf. The model gets:
 
 ```text
-Error: this tool needs an owner's approval and can't be used on a call from another agent.
+Error: this tool needs an approver's approval and can't be used on a call from another agent.
 ```
 
 If a peer needs that action, it has to ask a person to make the request
@@ -224,7 +224,8 @@ async def send_quote(quote_id: str) -> str:
    `approved_call()` returns the verified call: `.held` is the object you
    passed, `.confirmation_id` identifies the approval, `.arguments` is what
    was approved, `held` included. In every other tool call, `approved_call()`
-   returns `None`.
+   returns `None`, and it returns `None` to a task the tool started once the
+   tool has returned.
 
 The outcome is reported as for a sensitive tool (`"ran"`, `"failed"`,
 `"refused"`). A tool that raises in the approved run reports `"failed"`.
@@ -233,22 +234,33 @@ The outcome is reported as for a sensitive tool (`"ran"`, `"failed"`,
 
 | Argument | What it is | Limit |
 |----------|------------|-------|
-| `held` | What will run. A JSON object. It comes back in `approved_call().held`. | 16 KB (`MAX_HELD_BYTES`); the model's arguments and `held` together must fit in it too |
+| `held` | What will run. A JSON object. It comes back in `approved_call().held`. | The call's whole arguments, the model's plus `held`, are at most 16 KB (`MAX_HELD_BYTES`), so leave room for the model's |
 | `review` | What the approver reads beside the call. A JSON object, optional. It does **not** come back to the tool. | 64 KB (`MAX_REVIEW_BYTES`) |
 | `note` | What the model is told. Optional. | A non-empty string |
 
 Sizes are measured on the canonical JSON form (`canonical_json`: sorted keys,
-no spaces, UTF-8 bytes). Both objects must be plain JSON: dicts with string
-keys, lists, strings, finite numbers, booleans and `None`. No tuples or other
-objects, no NUL character, and no key named `__proto__`, `constructor` or
-`prototype`. Anything else raises `HoldError` (a `ValueError`) and nothing is
-requested, so fit the payload before you hold: drop detail from `review`
-first, and say what you dropped.
+no spaces, UTF-8 bytes), with each number counted at the longer of its two
+written forms (`1e16` counts as `10000000000000000`), so a payload accepted
+here is not refused later for its size. Both objects must be plain JSON:
+dicts with string keys, lists, strings, finite numbers, integers within
+±(2^53 − 1), booleans and `None`. No tuples or other objects, no NUL
+character, and no key named `__proto__`, `constructor` or `prototype`.
+Anything else raises `HoldError` (a `ValueError`) and nothing is requested,
+so fit the payload before you hold: drop detail from `review` first, and say
+what you dropped.
+
+Both objects are **copied when you hold**. Changing `held` or `review`
+afterwards changes nothing that is sent.
+
+When the model's own arguments can't be sent (not plain JSON, or over 16 KB
+by themselves), nothing is requested, no exception is raised, and the model
+is told that its call could not be sent for approval.
 
 Numbers come back as JSON carries them: a float with a whole value
 (`1250.0`) may come back as the integer `1250`.
 
-Outside a tool call run by `Agent`, `hold_for_approval` raises `RuntimeError`, and so does a second call in the same tool
+Outside a tool call run by `Agent`, `hold_for_approval` raises `RuntimeError` (a task still running
+after the tool returned is outside it), and so does a second call in the same tool
 call, or a call inside the approved run.
 
 ### What the approval is bound to
@@ -265,30 +277,52 @@ call, or a call inside the approved run.
 - **`review` is bound in too.** The platform binds each approval to a hash
   that covers a digest of the `review` it recorded, and that hash is part of
   what is signed. An approval given for one `review` does not carry over to
-  another. `review_digest(review)` is the same construction in the SDK (the
-  sha256 of the canonical JSON), for your tests and logs; the platform
-  computes its own and does not compare it with yours.
+  another. The platform computes that digest from its own copy; your code
+  never has to.
 - **It runs once per agent process**, like any approved call. Keep the
   approved run safe to repeat: remember the `confirmation_id` you acted on,
   and check before sending twice.
 
 ### When to hold, and `holds_own_call`
 
-Your code decides when to hold. A tool may answer straight away for a staff
-member in a private chat and hold on every other turn:
+Your code decides when to hold. Skip the hold only where nobody but the
+staff member can read the reply: a member's own private chat in the
+dashboard. Hold on every other turn:
 
 ```python
 caller = caller_of(current_turn())
-if caller and caller.role == "operator" and caller.private:
+staff_only = (
+    caller is not None
+    and caller.role == "operator"
+    and caller.private
+    and caller.channel == "web"      # the dashboard chat
+)
+if staff_only:
     return render(draft.priced_lines)
 return hold_for_approval(held=..., review=..., note=...)
 ```
+
+All three conditions matter:
+
+- **`role == "operator"`**: every customer's turn holds.
+- **`private`**: a staff member in a group chat is still an operator, but
+  the group may include customers.
+- **`channel == "web"`**: a call through the API (`channel == "api"`) is an
+  operator's too, but it can sit behind an integration whose reply reaches a
+  customer. It holds. On a messaging channel, skip only for a chat you know
+  is a staff member's own private chat; when unsure, hold.
 
 Mark such a tool `@tool(holds_own_call=True)`. Without the mark, a workspace
 that turns on approval for the tool makes it an ordinary sensitive tool: it
 is held before it runs, with the model's arguments, and your code never
 builds `held`. With the mark, the tool always runs when the model calls it
 and holds its own call. The mark can't be combined with `sensitive=True`.
+
+The mark means the workspace's approval switch no longer holds this tool by
+itself: your code does. So every path that skips the hold is a path the
+workspace asked to be approved. When the workspace's switch is on and the
+tool returns without holding, `Agent` logs a warning and sets
+`unheld_while_flagged: true` on that call's `tool.result` audit event.
 
 Any tool may call `hold_for_approval`; the mark only matters once the
 workspace turns approval on for it.

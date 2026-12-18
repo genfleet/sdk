@@ -704,7 +704,7 @@ async def send_quote(quote_id: str) -> str:
     if (call := approved_call()) is not None:     # the follow-up turn: approved
         return await deliver(call.held)
     return hold_for_approval(
-        held={"quote_id": quote_id, "quote": priced_draft},   # what will run, at most 16 KB
+        held={"quote_id": quote_id, "quote": priced_draft},   # what will run; 16 KB with the model's arguments
         review=offer_for_review,                              # what the approver reads, at most 64 KB
         note="The quote is being checked. Give no figure.",   # what the model is told
     )
