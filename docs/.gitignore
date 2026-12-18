@@ -2,5 +2,6 @@ node_modules/
 dist/
 .astro/
 public/images/
-src/content/docs/guides/
+# Copied from pages/ and guides/ by scripts/sync-guides.mjs; edit those.
+src/content/docs/
 src/sdk-version.mjs

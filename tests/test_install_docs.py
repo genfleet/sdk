@@ -14,15 +14,15 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 LEAD_DOCS = [
     ROOT / "README.md",
     ROOT / "skills" / "genfleet-sdk" / "SKILL.md",
-    ROOT / "docs" / "src" / "content" / "docs" / "index.mdx",
+    ROOT / "docs" / "pages" / "index.mdx",
 ]
 
 PUBLIC_DOCS = [
     ROOT / "README.md",
     *sorted((ROOT / "skills").rglob("*.md")),
     *sorted((ROOT / "docs" / "guides").glob("*.md")),
-    *sorted((ROOT / "docs" / "src" / "content" / "docs").rglob("*.md")),
-    *sorted((ROOT / "docs" / "src" / "content" / "docs").rglob("*.mdx")),
+    *sorted((ROOT / "docs" / "pages").rglob("*.md")),
+    *sorted((ROOT / "docs" / "pages").rglob("*.mdx")),
 ]
 
 PYPI_INSTALL = re.compile(r'pip install\s+"?genfleet-sdk(?:\[[^\]]+\])?"?(?:\s|$|#)')

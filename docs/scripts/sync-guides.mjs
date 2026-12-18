@@ -25,7 +25,13 @@ const imagesDst = path.join(docsRoot, 'public', 'images');
 fs.rmSync(imagesDst, { recursive: true, force: true });
 fs.cpSync(imagesSrc, imagesDst, { recursive: true });
 
-// 3. Sync docs/guides/*.md -> docs/src/content/docs/guides/*.md
+// 3. Sync docs/pages/** -> docs/src/content/docs/** (the site's own pages; docs.genfleet.ai syncs them too)
+const pagesSrc = path.join(docsRoot, 'pages');
+const contentDst = path.join(docsRoot, 'src', 'content', 'docs');
+fs.rmSync(contentDst, { recursive: true, force: true });
+fs.cpSync(pagesSrc, contentDst, { recursive: true });
+
+// 4. Sync docs/guides/*.md -> docs/src/content/docs/guides/*.md
 const guidesSrc = path.join(docsRoot, 'guides');
 const guidesDst = path.join(docsRoot, 'src', 'content', 'docs', 'guides');
 fs.rmSync(guidesDst, { recursive: true, force: true });
