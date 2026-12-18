@@ -124,7 +124,7 @@ class MCPStdioConfig(TypedDict):
     command: str
     args:    list[str]
     customer_safe_tools: NotRequired[list[str]]   # offered to customers too (both audiences)
-    sensitive_tools:     NotRequired[list[str]]   # wait for an owner's approval
+    sensitive_tools:     NotRequired[list[str]]   # wait for approval
 
 class MCPSseConfig(TypedDict):
     type: Literal["sse"]
@@ -198,7 +198,7 @@ class AgentOutput(BaseModel):
 - `token_usage` - Token counts (input, output, total), on the final chunk of each LLM turn.
 - `metadata["tool_event"]` (`TOOL_EVENT_KEY`) - a *tool event*: `Agent` reports each tool it runs, with `content=""` and `done=False`:
   - `{"type": "tool_call", "id", "name", "arguments"}` once the call's input is complete;
-  - `{"type": "tool_result", "id", "name", "ok", "output"}` when the tool returns (`ok` is false for an unknown tool or a failed MCP call). For a `sensitive` call awaiting owner approval the result carries `"status": "pending"` and `ok` is false; the tool did not run.
+  - `{"type": "tool_result", "id", "name", "ok", "output"}` when the tool returns (`ok` is false for an unknown tool or a failed MCP call). For a call awaiting approval the result carries `"status": "pending"` and `ok` is false; the tool did not run.
 
   Values are raw; the platform redacts and truncates before showing them in chat. A consumer that only reads `content` can ignore these outputs. `serve` relays them on `working` status updates under `metadata.tool_event`: `arguments` redacted and capped at 8 KB, a failed result's `output` replaced by `"The tool failed."`, and a successful result's `output` sent **raw**, capped at 4000 chars. A direct caller of a self-hosted `serve` sees that raw output; only the platform scrubs it.
 
@@ -296,12 +296,13 @@ class ToolProtocol(Protocol):
 ### @tool and ToolWrapper
 
 ```python
-def tool(fn=None, *, name=None, description="", audiences=None, sensitive=False, customer_safe=None): ...
+def tool(fn=None, *, name=None, description="", audiences=None, sensitive=False, holds_own_call=False, customer_safe=None): ...
 
 class ToolWrapper:
-    def __init__(self, fn, schema: ToolSchema, *, customer_safe=None, audiences=None, slug=None, sensitive=False) -> None: ...
+    def __init__(self, fn, schema: ToolSchema, *, customer_safe=None, audiences=None, slug=None, sensitive=False, holds_own_call=False) -> None: ...
     audiences: frozenset[Literal["operator", "customer"]]
     sensitive: bool
+    holds_own_call: bool
     slug:      str | None            # manifest slug for a tool from load_tools()
     def schema(self) -> ToolSchema: ...
     async def call(self, tool_call: ToolCall) -> str: ...
@@ -311,7 +312,33 @@ class ToolWrapper:
 `call()` and `__call__()` handle sync and async functions and always return `str`.
 
 - `audiences=["operator", "customer"]` - who the tool is offered to. Default `["operator"]`. Empty or unknown values raise `ValueError`. The author's marking is the default; on the platform the tenant owner's per-tool setting replaces it, wider or narrower. An entry the SDK cannot read offers the tool to no one.
-- `sensitive=True` - the call does not run when the model makes it. A workspace owner or admin approves the exact call, then it runs once in a follow-up turn; the model reports the outcome. Refused on a call from another agent. The owner's platform setting wins over this marking.
+- `sensitive=True` - the call does not run when the model makes it. An approver in the workspace approves the exact call, then it runs once in a follow-up turn; the model reports the outcome. Refused on a call from another agent. The owner's platform setting wins over this marking.
+- `holds_own_call=True` - the tool decides in its own code when its call waits for approval (`hold_for_approval`), so it always runs when the model calls it, even when the workspace marked it sensitive. Cannot be combined with `sensitive=True` (`ValueError`).
+
+### hold_for_approval and approved_call (0.35)
+
+```python
+def hold_for_approval(*, held: dict, review: dict | None = None, note: str | None = None) -> str: ...
+def approved_call() -> ApprovedCall | None: ...
+def review_digest(review) -> str: ...        # sha256 hex of canonical_json(review)
+
+@dataclass(frozen=True)
+class ApprovedCall:
+    confirmation_id: str
+    tool: str                    # the tool's key: slug key or name
+    arguments: dict              # as approved, `held` included
+    held: dict | None            # property: what the tool passed to hold_for_approval
+
+class HoldError(ValueError): ...
+MAX_HELD_BYTES = 16 * 1024       # `held`, and the model's arguments plus `held`
+MAX_REVIEW_BYTES = 64 * 1024     # `review`
+```
+
+- Call `hold_for_approval` inside a tool and return its result (the text for the model: `note`, or a generic pending text). The turn's final metadata then carries `{"tool", "arguments": {**model_arguments, "held": held}, "review"}` under `CONFIRMATION_REQUESTS_KEY` (`review` only when given). The model, the tool events and the saved conversation never contain `held` or `review`. The tool event has `ok: false`, `status: "pending"`.
+- On the approved follow-up turn `Agent` calls the same tool with the model's arguments (without `held`). `approved_call()` is non-`None` only inside that one call.
+- `held` and `review` are plain JSON objects, measured as `canonical_json`. Too large, not plain JSON, a NUL character, or a key named `__proto__` / `constructor` / `prototype` raises `HoldError`.
+- Nothing is requested (the model gets an error text, `ok: false`) on a call from another agent, when the model's call has an argument named `held`, or when the model's arguments plus `held` exceed 16 KB. A sensitive tool's call with a model-written `held` is refused the same way.
+- `RuntimeError` outside a tool call run by `Agent`, on a second hold in one call, and inside the approved run.
 - `customer_safe=True` - **deprecated since 0.18, removed in 1.0.** Meant both audiences; emits `DeprecationWarning`. Passing it together with `audiences` raises `ValueError`. `ToolWrapper.customer_safe` is a read-only property (true when the audience is both) and assigning to it is deprecated.
 - `name` / `description` default to the function name and docstring.
 - A parameter annotated `ToolContext` (also `ToolContext | None`, `Optional[ToolContext]`) is filled by the wrapper and left out of the JSON schema.

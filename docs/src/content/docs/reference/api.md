@@ -101,7 +101,7 @@ Events emitted: `invocation.start`, `llm.request`, `llm.response`, `tool.call`, 
 
 ## `@tool`, `ToolWrapper`, and `ToolContext`
 
-Plain functions in `tools=` are auto-wrapped; use `@tool` to set `name`, `description`, `audiences`, or `sensitive`:
+Plain functions in `tools=` are auto-wrapped; use `@tool` to set `name`, `description`, `audiences`, `sensitive`, or `holds_own_call`:
 
 ```python
 from genfleet.sdk import ToolContext, tool
