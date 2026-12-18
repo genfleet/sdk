@@ -1,0 +1,102 @@
+/* Genfleet brand theme: warm neutrals + single all-orange accent (#ff5b1f).
+ * No coloured side-stripes on cards or callouts. */
+
+:root {
+  --gf-orange: #ff5b1f;
+  --gf-orange-light: #ff8a4c;
+  --gf-orange-dark: #c13b0b;
+  --gf-gradient: linear-gradient(135deg, #ff5b1f 0%, #ff8a4c 100%);
+
+  /* Dark theme (default) */
+  --sl-color-accent-low: #3a1709;
+  --sl-color-accent: #ff5b1f;
+  --sl-color-accent-high: #ffb38a;
+  --sl-color-white: #f4f2ee;
+  --sl-color-gray-1: #e4e0d8;
+  --sl-color-gray-2: #c4bfb6;
+  --sl-color-gray-3: #969087;
+  --sl-color-gray-4: #56524c;
+  --sl-color-gray-5: #302e2b;
+  --sl-color-gray-6: #211f1d;
+  --sl-color-black: #141413;
+}
+
+:root[data-theme='light'] {
+  --sl-color-accent-low: #fff0e8;
+  --sl-color-accent: #d9480f;
+  --sl-color-accent-high: #7c2606;
+  --sl-color-white: #1c1b19;
+  --sl-color-gray-1: #2b2926;
+  --sl-color-gray-2: #4b4741;
+  --sl-color-gray-3: #6e685f;
+  --sl-color-gray-4: #9f998f;
+  --sl-color-gray-5: #dcd7cf;
+  --sl-color-gray-6: #f4f2ee;
+  --sl-color-gray-7: #faf9f6;
+  --sl-color-black: #ffffff;
+}
+
+/* Hero accent: one brand gradient (all-orange) */
+.hero h1 {
+  letter-spacing: -0.025em;
+}
+
+.hero .action.primary {
+  background: var(--gf-gradient);
+  border-color: transparent;
+  color: #ffffff;
+}
+
+.hero .action.primary:hover {
+  filter: brightness(1.06);
+}
+
+/* Remove coloured side-stripes from Starlight asides and cards; use uniform borders */
+.starlight-aside {
+  border: 1px solid var(--sl-color-gray-5);
+  border-inline-start-width: 1px;
+  border-radius: 0.75rem;
+}
+
+.card {
+  border: 1px solid var(--sl-color-gray-5);
+  border-radius: 0.75rem;
+}
+
+/* Version pill in header */
+.gf-site-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  text-decoration: none;
+  color: var(--sl-color-white);
+  font-weight: 700;
+  font-size: 1.05rem;
+  letter-spacing: -0.015em;
+  white-space: nowrap;
+}
+
+.gf-site-title img {
+  height: 1.5rem;
+  width: auto;
+  display: block;
+}
+
+.gf-version-badge {
+  font-size: 0.72rem;
+  font-weight: 600;
+  font-family: var(--sl-font-mono);
+  padding: 0.12rem 0.5rem;
+  border-radius: 999px;
+  background: var(--sl-color-accent-low);
+  color: var(--sl-color-accent-high);
+  border: 1px solid color-mix(in srgb, var(--gf-orange) 35%, transparent);
+}
+
+:root[data-theme='light'] .gf-logo-dark {
+  display: none;
+}
+
+:root:not([data-theme='light']) .gf-logo-light {
+  display: none;
+}

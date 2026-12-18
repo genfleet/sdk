@@ -86,10 +86,10 @@ Uses explicit `provider/model-name` format:
 
 | Provider prefix | Provider | Install |
 |--------|----------|---------|
-| `openai/` | OpenAI (+ any compatible endpoint) | `pip install 'genfleet-sdk[openai] @ git+https://github.com/genfleet/sdk@dev'` |
-| `anthropic/` | Anthropic | `pip install 'genfleet-sdk[anthropic] @ git+https://github.com/genfleet/sdk@dev'` |
-| `gemini/` | Google Gemini | `pip install 'genfleet-sdk[gemini] @ git+https://github.com/genfleet/sdk@dev'` |
-| `openrouter/<vendor>/<model>` | OpenRouter gateway, any vendor, one key | `pip install 'genfleet-sdk[openai] @ git+https://github.com/genfleet/sdk@dev'` |
+| `openai/` | OpenAI (+ any compatible endpoint) | `pip install 'genfleet-sdk[openai]'` |
+| `anthropic/` | Anthropic | `pip install 'genfleet-sdk[anthropic]'` |
+| `gemini/` | Google Gemini | `pip install 'genfleet-sdk[gemini]'` |
+| `openrouter/<vendor>/<model>` | OpenRouter, any vendor, one key | `pip install 'genfleet-sdk[openai]'` |
 
 ### MemoryConfig
 
@@ -101,7 +101,7 @@ class MemoryConfig(TypedDict, total=False):
     password:   str
 ```
 
-`{"type": "platform"}` equals `memory="platform"`. Redis needs `pip install 'genfleet-sdk[memory] @ git+https://github.com/genfleet/sdk@dev'`; its key pattern is `genfleet:session:{session_id}:history` with a 24h TTL.
+`{"type": "platform"}` equals `memory="platform"`. Redis needs `pip install 'genfleet-sdk[memory]'`; its key pattern is `genfleet:session:{session_id}:history` with a 24h TTL.
 
 Memory is keyed by `input.metadata["session_id"]`; a turn without one gets a per-request UUID (stateless). How `serve` fills `session_id` is in `serve.md` under "Sessions". `metadata["genfleet.memory"] == "off"` makes the Agent neither load nor save for that turn. On an append-capable store (the platform store, or a custom `Memory` with `append`) a retried turn is stored twice unless the request metadata names it with `turn_id`, `request_id` or `message_id`, which becomes the idempotency key. Redis rewrites the whole thread on each save, so a retry does not duplicate. The platform store also has `agent.memory.search(subject, query)` and `agent.memory.purge(subject)`.
 
@@ -135,7 +135,7 @@ class MCPSseConfig(TypedDict):
 MCPConfig = MCPStdioConfig | MCPSseConfig
 ```
 
-Requires `pip install 'genfleet-sdk[mcp] @ git+https://github.com/genfleet/sdk@dev'`. Unlisted MCP tools are operator-only. There is no customer-only form in the config; the platform's per-tool setting can make one.
+Requires `pip install 'genfleet-sdk[mcp]'`. Unlisted MCP tools are operator-only. There is no customer-only form in the config; the platform's per-tool setting can make one.
 
 ### AuditConfig
 
@@ -392,19 +392,72 @@ Separate from conversation memory. `StateStore` is an async protocol; `LocalStat
 | `claim_effect(run_id, effect_id, *, agent, owner)` | Record intent before an external side effect; returns `EffectState` with a stable `idempotency_key`; a second claim is rejected |
 | `complete_effect(run_id, effect_id, *, agent, owner, result)` / `get_effect(...)` | Record or read the outcome; a `claimed` effect after a crash means the remote outcome is uncertain |
 
-- Writes need the last returned `version`. State and result payloads are capped at 64 KiB (`StateTooLarge`); `StateQuotaExceeded` for a hosted quota; all are `StateError`. A hosted failure is also a `PlatformStateError` with the HTTP `status` (0 when unreachable).
+- Writes need the last returned `version`. State and result payloads are capped at 64 KiB (`StateTooLarge`); `StateQuotaExceeded` for a hosted quota; all are `StateError`. A hosted failure is also a `PlatformStateError` with the HTTP `status` (0 when unreachable). When the workspace reaches its storage limit (HTTP 402), both hosted memory and state writes raise `StorageLimitExceeded` (subclasses `PlatformStateError` and `PlatformMemoryError`; attributes `limit_bytes`, `current`, `required_bytes`, `categories`; never retried).
 - Locally `agent` and `owner` are yours: use a stable agent id and the verified caller id (`caller_of(input.metadata).id`). Hosted, the platform stamps the scope itself, `owner` is ignored, and a store holds one `agent` value. Never take the owner from an unverified payload.
 - **Pause is not an approval.** Whoever holds the resume token in the same owner scope can resume, including the requester. Human approval of an action is `sensitive=True` on a tool.
 
 ---
 
-## Channels
+## Platform file resolver & customer files
+
+```python
+class PlatformFileResolver:
+    def __init__(self, url: str, token: str) -> None: ...
+    @classmethod
+    def from_env(cls) -> PlatformFileResolver | None: ...
+    def handles(self, uri: str) -> bool: ...          # "genfleet-file:" references
+    async def read(self, uri: str, *, max_bytes: int, metadata: Mapping[str, Any] = ...) -> bytes: ...
+
+# genfleet.sdk.platform_files:
+async def customer_files() -> list[CustomerFile]: ...  # CustomerFile(uri, name, mime_type, size, received_at)
+async def read_customer_file(uri: str, *, max_bytes: int = ...) -> bytes: ...
+```
+
+`Agent` selects `PlatformFileResolver` automatically on the platform when no `files=` resolver is passed. `customer_files()` returns the files the current conversation's customer has sent (newest first, up to 50); outside a customer turn or without permission, it returns `[]`.
+
+---
+
+## Tool links & cache
+
+```python
+class ToolLinks:
+    def allowed(self, url: str) -> str | None: ...   # normalised URL if allowed this turn, else None
+    def add(self, urls: Iterable[str]) -> int: ...   # trust links from a search tool result (max 200/turn)
+
+def normalise_link(url: str) -> str | None: ...      # canonical http/https form, or None if refused
+
+class ToolCache:
+    async def get(self, key: str) -> Any: ...        # None on miss or local; never raises
+    async def put(self, key: str, value: Any, ttl_seconds: int) -> bool: ...  # JSON <= 256 KB
+```
+
+Accessed on `ToolContext` as `ctx.links` and `ctx.cache`.
+
+---
+
+## Channels, escalation, handoffs & connections
 
 ```python
 async def send_message(to: str, text: str | None = None, *, template: str | None = None,
                        params: list[str] | None = None, language: str = "en") -> dict
 send_message_tool   # the same as a ToolWrapper for the model; failures return as text
 class ChannelSendError(RuntimeError): status: int; code: str | None; delivery_unknown: bool
+
+# Escalation
+async def escalate(to: Sequence[str], text: str, *, session: str | None = None) -> EscalationResult
+escalate_tool       # model-facing tool (operators & customers; fixed string responses)
+async def staff_directory() -> list[StaffMember]     # StaffMember(name, role, is_default)
+class EscalationResult: outcome: Literal["sent", "unknown", "not_sent"]; recipients: tuple[EscalationRecipient, ...]; sent: bool
+class EscalationRecipient: name: str; outcome: str
+class EscalationError(ChannelSendError): ...
+
+# Handoffs
+async def handoff(key: str, payload: dict[str, Any]) -> HandoffResult   # outcome: "delivered" | "not_delivered" | "nowhere"
+
+# Custom API connections
+async def call_connection(name: str, method: str, path: str, body: Any = None, *, idempotency_key: str | None = None, timeout: float = 30.0) -> ConnectionResponse
+class ConnectionResponse: status: int; ok: bool; headers: Mapping[str, str]; body: bytes; def json(self) -> Any: ...
+class ConnectionCallError(RuntimeError): code: str | None; status: int; may_have_reached_api: bool
 ```
 
 Pass exactly one of `text` or `template` (else `ValueError`). `to` is `"<channel>:<address>"`, e.g. `"whatsapp:201001234567"`; replying to the current contact is `send_message(input.metadata["session_id"], ...)`. Free text reaches only a contact who wrote in the last 24 hours; a template reaches anyone the binding may contact. Returns `{"sent": True, "messageIds": [...]}`. `ChannelSendError.code` values: `outside_window` (send a template instead), `cold_send_disabled`, `no_binding`, `invalid_request`, `send_rejected`, `not_in_sandbox` (the agent is not hosted); `None` for anything else. A coded refusal means nothing was sent; with no code, `delivery_unknown` is true unless the status was a 4xx. `send_message_tool` is operator-only by default (like any unmarked tool).
@@ -456,6 +509,13 @@ Company knowledge: `genfleet.sdk.knowledge` reads the company files a workspace 
 
 A tool's manifest has `[tool]` (`slug`, `version`, `kind` = `cli | http | mcp_stdio | mcp_http`, `description`, `entry`, `sensitive`), `[config.<name>]` (`type` string/number/boolean, `required`, `description`, `default`) and `[secrets.<name>]` (`description`, `required`). Secrets are declared by name only; a `value` key is rejected, because manifests are committed and published.
 
+Typed manifest spec models exported from `genfleet.sdk`:
+- `ContentSpec` (`[data]` / `[content]`: `required`, `data` globs)
+- `ConnectorSlot` (`[connectors.<slot>]`: `provider`, `required`, `description`)
+- `SettingSpec` (`[settings.<key>]`: `type`, `required`, `default`, `description`, `options`)
+- `SendSpec` (`[sends.<key>]`: `kind`, `description`)
+- `AcceptSpec` (`[accepts.<key>]`: `kind`, `description`)
+
 ---
 
 ## RawAdapter (removed)
@@ -467,7 +527,7 @@ A tool's manifest has `[tool]` (`slug`, `version`, `kind` = `cli | http | mcp_st
 
 ## Serve Module
 
-Exported from `genfleet.sdk.serve`. Requires `pip install 'genfleet-sdk[serve] @ git+https://github.com/genfleet/sdk@dev'`.
+Exported from `genfleet.sdk.serve`. Requires `pip install 'genfleet-sdk[serve]'`.
 
 ```python
 def serve(agent, *, name="agent", description="", host="0.0.0.0", port=8000,
