@@ -20,7 +20,7 @@ For external orchestration frameworks (LangChain, CrewAI) that manage their own 
 
 ## OpenAI
 
-**Install:** `pip install 'genfleet-sdk[openai,serve] @ git+https://github.com/genfleet/sdk@dev'`
+**Install:** `pip install 'genfleet-sdk[openai,serve]'`
 
 ```python
 import os
@@ -63,7 +63,7 @@ curl -X POST http://localhost:8000 -H 'A2A-Version: 1.0' \
 
 ## Anthropic
 
-**Install:** `pip install 'genfleet-sdk[anthropic,serve] @ git+https://github.com/genfleet/sdk@dev'`
+**Install:** `pip install 'genfleet-sdk[anthropic,serve]'`
 
 ```python
 import os
@@ -87,7 +87,7 @@ serve(agent, name="anthropic-agent", port=8002)
 
 ## Gemini
 
-**Install:** `pip install 'genfleet-sdk[gemini,serve] @ git+https://github.com/genfleet/sdk@dev'`
+**Install:** `pip install 'genfleet-sdk[gemini,serve]'`
 
 ```python
 import os
@@ -106,9 +106,9 @@ serve(agent, name="gemini-agent", port=8005)
 
 ## OpenRouter
 
-**Install:** `pip install 'genfleet-sdk[openai,serve] @ git+https://github.com/genfleet/sdk@dev'`
+**Install:** `pip install 'genfleet-sdk[openai,serve]'`
 
-`openrouter/<vendor>/<model>` routes through the OpenRouter gateway, so one key reaches every vendor it fronts. The vendor id is passed through intact — no `base_url` needed:
+`openrouter/<vendor>/<model>` routes through OpenRouter, so one key reaches every vendor it fronts. The vendor id is passed through intact — no `base_url` needed:
 
 ```python
 agent = Agent(
@@ -120,11 +120,11 @@ agent = Agent(
 )
 ```
 
-The vendor segment is required: `openrouter/gemini-2.5-flash` raises `ValueError`. A non-empty `base_url` still wins if you need a different gateway.
+The vendor segment is required: `openrouter/gemini-2.5-flash` raises `ValueError`. A non-empty `base_url` still wins if you need a different endpoint.
 
 ---
 
-Requests to the gateway carry OpenRouter's attribution headers (`HTTP-Referer: https://genfleet.ai`, `X-OpenRouter-Title: Genfleet`). Set `default_headers` in the model config to add or override them; an explicit `base_url` to another endpoint sends none.
+Requests to OpenRouter carry its attribution headers (`HTTP-Referer: https://genfleet.ai`, `X-OpenRouter-Title: Genfleet`). Set `default_headers` in the model config to add or override them; an explicit `base_url` to another endpoint sends none.
 
 ## OpenAI-Compatible Endpoints
 
@@ -168,7 +168,7 @@ agent = Agent(
 
 For LangChain, implement `AgentProtocol` directly since LangChain manages its own LLM invocations. `serve` will not run the tool calls the model asks for, so the agent runs them itself and loops until the model answers in text.
 
-**Install:** `pip install langchain-openai langchain-core 'genfleet-sdk[serve] @ git+https://github.com/genfleet/sdk@dev'`
+**Install:** `pip install langchain-openai langchain-core 'genfleet-sdk[serve]'`
 
 ```python
 import os
@@ -230,7 +230,7 @@ serve(LangChainAgent(), name="langchain-agent", port=8003)
 
 For CrewAI, implement `AgentProtocol` directly since CrewAI manages its own orchestration.
 
-**Install:** `pip install crewai 'genfleet-sdk[serve] @ git+https://github.com/genfleet/sdk@dev'`
+**Install:** `pip install crewai 'genfleet-sdk[serve]'`
 
 ```python
 import asyncio

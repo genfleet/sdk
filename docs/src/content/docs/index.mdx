@@ -1,0 +1,108 @@
+---
+title: Genfleet SDK
+description: Developer SDK for the Genfleet agent marketplace platform — declare an agent with Agent(), wire tools, memory, skills, state, and MCP, and serve over A2A.
+template: splash
+hero:
+  title: Your agent, ready to ship.
+  tagline: Any model. Built-in tools, memory, skills, workflow state, and MCP. Serve locally over A2A or publish to the Genfleet marketplace — all from one Python package.
+  actions:
+    - text: Quickstart
+      link: '#quickstart'
+      icon: right-arrow
+    - text: Guides
+      link: /sdk/guides/manifest/
+      variant: secondary
+    - text: GitHub
+      link: https://github.com/genfleet/sdk
+      icon: external
+      variant: minimal
+---
+
+import { Card, CardGrid } from '@astrojs/starlight/components';
+
+## Installation
+
+Install `genfleet-sdk` from [PyPI](https://pypi.org/project/genfleet-sdk/). Core depends only on Pydantic — extras add provider clients and the A2A server. Requires **Python 3.12+**.
+
+```bash
+# Core (pydantic only)
+pip install genfleet-sdk
+
+# OpenAI + A2A server
+pip install "genfleet-sdk[openai,serve]"
+
+# Anthropic + A2A server
+pip install "genfleet-sdk[anthropic,serve]"
+
+# Everything
+pip install "genfleet-sdk[all]"
+```
+
+For unreleased changes on `dev`, install from GitHub (pin a tag or commit for production):
+
+```bash
+pip install "genfleet-sdk @ git+https://github.com/genfleet/sdk@dev"
+```
+
+| Extra | Installs | Use for |
+|-------|----------|---------|
+| `openai` | `openai>=1.0,<3` | OpenAI + OpenRouter + any OpenAI-compatible endpoint (DeepSeek, Groq, Ollama) |
+| `anthropic` | `anthropic>=0.25` | Anthropic Claude models |
+| `gemini` | `google-genai>=1.0` | Google Gemini models |
+| `memory` | `redis>=5.0` | Redis-backed session memory |
+| `mcp` | `mcp>=1.28.1` | MCP server connections |
+| `serve` | `fastapi`, `uvicorn`, `sse-starlette` | A2A HTTP server |
+| `all` | all of the above | Full install |
+
+## Quickstart
+
+Declare an `Agent`, give it a model and a tool, and serve it over A2A:
+
+```python
+import os
+from genfleet.sdk import Agent
+from genfleet.sdk.serve import serve
+
+def get_weather(city: str) -> str:
+    """Gets the current weather for a city."""
+    return f"72°F and sunny in {city}"
+
+agent = Agent(
+    role="You are a helpful assistant.",
+    model={"model": "openai/gpt-4o-mini", "api_key": os.environ["OPENAI_API_KEY"]},
+    tools=[get_weather],
+)
+
+serve(agent, name="my-agent", port=8000)
+```
+
+Send a message over A2A v1.0:
+
+```bash
+curl -X POST http://localhost:8000 \
+  -H "Content-Type: application/json" -H 'A2A-Version: 1.0' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"message":{"messageId":"m1","role":"ROLE_USER","parts":[{"text":"What is the weather in Paris?"}]}}}'
+```
+
+## Explore the SDK
+
+<CardGrid>
+  <Card title="agent.toml reference">
+    Declare agent metadata, tools, settings, connectors, hand-offs, views, and accepted file types. [Read guide →](/sdk/guides/manifest/)
+  </Card>
+  <Card title="The agent factory">
+    Write `build_agent(remote_tools=())`, merge peer agents, and test with `ScriptedModelClient`. [Read guide →](/sdk/guides/agent-factory/)
+  </Card>
+  <Card title="Workflow state">
+    Durable runs, versioned checkpoints, pause/resume, effect claims, and storage limits. [Read guide →](/sdk/guides/state/)
+  </Card>
+  <Card title="Files & media parts">
+    Typed parts, vision images, `FileResolver`, `PlatformFileResolver`, and customer files. [Read guide →](/sdk/guides/media/)
+  </Card>
+  <Card title="Approvals & outbound messages">
+    Sensitive tools, `send_message`, `escalate`, `call_connection`, `connector_tools`, and `reply`. [Read guide →](/sdk/guides/approvals-and-messaging/)
+  </Card>
+  <Card title="Company knowledge & sheets">
+    Read workspace files with `genfleet.sdk.knowledge` and run versioned formulas with `genfleet.sdk.sheets`. [Read guide →](/sdk/guides/knowledge-and-sheets/)
+  </Card>
+</CardGrid>

@@ -7,15 +7,19 @@ Declare an agent with `Agent()` — give it a role, model, tools, memory, or MCP
 ## Install
 
 ```bash
-pip install "genfleet-sdk @ git+https://github.com/genfleet/sdk@dev"                    # core (pydantic only)
-pip install "genfleet-sdk[openai,serve] @ git+https://github.com/genfleet/sdk@dev"      # OpenAI + A2A server
-pip install "genfleet-sdk[anthropic,serve] @ git+https://github.com/genfleet/sdk@dev"   # Anthropic + A2A server
-pip install "genfleet-sdk[all] @ git+https://github.com/genfleet/sdk@dev"               # everything
+pip install genfleet-sdk                        # core (pydantic only)
+pip install "genfleet-sdk[openai,serve]"        # OpenAI + A2A server
+pip install "genfleet-sdk[anthropic,serve]"     # Anthropic + A2A server
+pip install "genfleet-sdk[all]"                 # everything
 ```
 
-Installed from GitHub rather than PyPI: the package is not published yet, so
-the git reference is the supported way to get it. Pin a tag or commit instead
-of `@dev` if you need a fixed version.
+`genfleet-sdk` is published on [PyPI](https://pypi.org/project/genfleet-sdk/). For unreleased changes from `dev`, install from GitHub:
+
+```bash
+pip install "genfleet-sdk @ git+https://github.com/genfleet/sdk@dev"
+```
+
+Pin a tag or commit instead of `@dev` if you need a fixed unreleased revision.
 
 Requires **Python 3.12+**.
 
@@ -57,19 +61,25 @@ curl -X POST http://localhost:8000 \
 
 ## Guides
 
+Full documentation is published at **[docs.genfleet.ai/sdk](https://docs.genfleet.ai/sdk/)**.
+
 - [`agent.toml` reference](docs/guides/manifest.md): agent and tool manifests, settings and connectors, version specs, and what gets pinned
 - [Agent views](docs/guides/views.md): pages your agent serves to the workspace, with the signed-in viewer
 - [The agent factory](docs/guides/agent-factory.md): `build_agent(remote_tools=())`, peer agents as tools, and model config
 - [Writing a connector](docs/guides/connectors.md): a marketplace tool with `ToolContext`, local testing, and publishing
 - [Approvals and outbound messages](docs/guides/approvals-and-messaging.md): sensitive tools, `send_message`, `escalate` to alert staff, `call_connection` for the workspace's own API, and connector tools and `reply`
 - [Scheduled and event-driven work](docs/guides/triggers.md): triggers without a scheduler, idempotency, and the background scope
+- [Workflow state](docs/guides/state.md): checkpoints, pause/resume, effect claims, and storage limits
+- [Files and media parts](docs/guides/media.md): typed parts, vision, `FileResolver`, `PlatformFileResolver`, and customer files
+- [Runtime skills](docs/guides/skills.md): versioned instructions, `discover_skills`, `load_skills`, and `read_skill`
+- [Company knowledge and calculation sheets](docs/guides/knowledge-and-sheets.md): `genfleet.sdk.knowledge` and `genfleet.sdk.sheets`
 
 ## Publish on Genfleet (private beta)
 
 Invited to the beta? The step-by-step guide — write an agent with a tool,
 test it locally, `gf agents push` it, run it in your workspace and chat with
-it — is the **Publish on Genfleet** section of the docs:
-[`docs/index.html#marketplace`](docs/index.html#marketplace).
+it — is the **Publish on Genfleet** guide:
+[docs.genfleet.ai/sdk/publish/](https://docs.genfleet.ai/sdk/publish/).
 
 ## Agent Constructor
 
@@ -194,7 +204,7 @@ one async `StateStore` interface:
   `x-genfleet-turn-id` header (the turn's `turn_id`, else `request_id`, else
   `message_id`), so the platform can tell which turn made it.
 - **Local/self-hosted:** `LocalStateStore(path)` wraps `SQLiteStateStore` on a
-  worker thread. It refuses to open in a hosted sandbox, whose files don't
+  worker thread. It refuses to open in a hosted environment, whose files don't
   survive a restart.
 
 **Who a run belongs to.** Every call takes `agent` and `owner`.
@@ -539,10 +549,14 @@ Token usage (input/output/total tokens) is tracked automatically for OpenAI, Ant
 | `ToolCall` | Model | Tool invocation request |
 | `ToolSchema` | Model | Tool JSON Schema description |
 | `TokenUsage` | Model | Token counts (input, output, total) |
-| `Part`, `TextPart`, `ImagePart`, `AudioPart`, `VideoPart`, `FilePart` | Models | Typed parts of a turn (`AgentInput.parts`, `AgentOutput.parts`) |
+| `Part`, `TextPart`, `ImagePart`, `AudioPart`, `VideoPart`, `FilePart`, `MediaPart` | Models | Typed parts of a turn (`AgentInput.parts`, `AgentOutput.parts`) |
 | `part_for` | Function | The part of the kind a MIME type names |
-| `FileResolver` / `InMemoryFileResolver` / `read_part` | Protocol / Class / Function | Read a file part's bytes, inline or by reference |
+| `FileResolver` / `PlatformFileResolver` / `InMemoryFileResolver` / `read_part` | Protocol / Classes / Function | Read a file part's bytes, inline or by reference |
+| `FileAccessError`, `FileNotFound`, `FileExpired`, `FileTooLarge`, `UnsupportedReference` | Exceptions | File reference resolution errors |
 | `UnsupportedInput` | Exception | A turn carries a file type the agent does not accept |
+| `StateStore`, `LocalStateStore`, `PlatformStateStore`, `state_for` | Protocol / Classes / Function | Durable workflow state: checkpoints, pause/resume, effect claims |
+| `RunState`, `EffectState` | Models | Workflow run and claimed effect records |
+| `StateError`, `StateTooLarge`, `StateQuotaExceeded`, `PlatformStateError`, `StorageLimitExceeded` | Exceptions | Workflow state and workspace storage limit errors |
 | `TOOL_EVENT_KEY` | Constant | `AgentOutput.metadata` key on the outputs `Agent` yields to report a tool call and its result |
 | `AuditEvent` | Model | Structured audit event |
 | `ModelConfig` | TypedDict | Provider + credentials config |
@@ -554,8 +568,17 @@ Token usage (input/output/total tokens) is tracked automatically for OpenAI, Ant
 | `ToolContext` | Class | A tool's own config and secrets, injected by annotation, with the turn's allowed links (`ctx.links`) and the tool's cache (`ctx.cache`) |
 | `ToolLinks` / `normalise_link` | Class / Function | The links a tool may fetch on this turn; the form links are compared in |
 | `ToolCache` | Class | A tool's cache: `get(key)` / `put(key, value, ttl_seconds)` |
+| `load_tools`, `ToolResolver`, `LocalToolResolver`, `ToolResolutionError` | Function / Classes / Exception | Load manifest-declared tools |
+| `AgentManifest`, `ToolManifest`, `ToolRef`, `ConfigField`, `SecretField`, `ContentSpec`, `ConnectorSlot`, `SettingSpec`, `SendSpec`, `AcceptSpec`, `ManifestError`, `load_agent_manifest`, `load_tool_manifest` | Models / Exception / Functions | Parse and validate `agent.toml` and `genfleet.toml` manifests |
+| `Caller`, `caller_of`, `is_hosted`, `may_offer`, `tool_audiences_of`, `Audience`, `EVERYONE`, `OPERATOR_ONLY` | Model / Functions / Constants | Caller roles and tool audience filtering |
+| `send_message`, `send_message_tool`, `ChannelSendError` | Functions / Exception | Outbound channel messages and templates |
+| `escalate`, `escalate_tool`, `staff_directory`, `EscalationResult`, `EscalationRecipient`, `StaffMember`, `EscalationError` | Functions / Models / Exception | Alert workspace staff without handling addresses |
+| `handoff`, `HandoffResult` | Function / Model | Hand off structured payloads to wired destination agents |
+| `call_connection`, `ConnectionResponse`, `ConnectionCallError` | Function / Model / Exception | Call workspace Custom API connections |
+| `connector_tools`, `reply`, `reply_tool`, `ReplyResult`, `ConnectorToolError` | Functions / Model / Exception | Opt-in workspace connector tools and mid-turn channel replies |
 | `genfleet.sdk.knowledge` | Module | Read the workspace's company knowledge by path: `list`, `exists`, `read_text`, `read_bytes` |
 | `genfleet.sdk.sheets` | Module | Run the workspace's calculation sheets: `calculate(sheet, inputs)`, `list_sheets()`, `SheetError` |
+| `genfleet.sdk.views` | Module | Serve agent views to workspace members: `Views`, `Viewer`, `viewer_from_headers`, `dev_server` |
 
 ## @tool decorator
 
