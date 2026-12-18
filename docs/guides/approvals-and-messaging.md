@@ -312,27 +312,46 @@ All three conditions matter:
   customer. It holds. On a messaging channel, skip only for a chat you know
   is a staff member's own private chat; when unsure, hold.
 
-Mark such a tool `@tool(holds_own_call=True)`. Without the mark, a workspace
-that turns on approval for the tool makes it an ordinary sensitive tool: it
-is held before it runs, with the model's arguments, and your code never
-builds `held`. With the mark, the tool always runs when the model calls it
-and holds its own call. The mark can't be combined with `sensitive=True`.
+Mark such a tool `@tool(holds_own_call=True)`. The mark asks the workspace
+to let your code decide when the call waits. The workspace's setting still
+wins:
 
-The mark means the workspace's approval switch no longer holds this tool by
-itself: your code does. So every path that skips the hold is a path the
-workspace asked to be approved. When the workspace's switch is on and the
-tool returns without holding, `Agent` logs a warning and sets
-`unheld_while_flagged: true` on that call's `tool.result` audit event.
+| The workspace's setting for the tool | What happens when the model calls it |
+|---|---|
+| Approval off | The tool runs. Your code may hold its own call. |
+| Approval on, no approver named | The call is held before the tool runs, with the model's arguments, like any sensitive tool. Your code does not run and builds no `held`. |
+| Approval on, and an approver named for the tool | The tool runs and holds its own call. Your code decides when to hold. |
 
-Any tool may call `hold_for_approval`; the mark only matters once the
-workspace turns approval on for it.
+So the mark never weakens a workspace's approval switch. The platform tells
+the agent on each turn which tools have a named approver
+(`metadata["genfleet.designated_tools"]`, `DESIGNATED_TOOLS_KEY`). A turn
+that does not carry it names none, and a marked tool with approval on is
+held before it runs.
+
+**Handle an approved run without `held`.** In the middle row the workspace
+approved the model's arguments, not a payload your code built. The approved
+run then calls your tool with those arguments, and `approved_call().held` is
+`None`:
+
+```python
+if (call := approved_call()) is not None:
+    if call.held is None:
+        # Held before the tool ran: nothing was built at request time.
+        # Build what to send now, from the model's arguments, or say it can't be sent.
+        return await deliver(await build(quote_id))
+    return await deliver(call.held)
+```
+
+Without the mark, a tool with approval on is always held before it runs,
+whether or not an approver is named. The mark can't be combined with
+`sensitive=True`. Any tool may call `hold_for_approval`.
 
 ### Peer turns
 
 On a call from another agent, `hold_for_approval` requests nothing and
 returns the peer refusal for the model, because nobody can approve a call on
-another agent's behalf. A `holds_own_call` tool that the workspace marked for
-approval is not run at all on a peer turn.
+another agent's behalf. A tool that the workspace marked for approval is not
+run at all on a peer turn, whether or not it is marked `holds_own_call`.
 
 ### Trying it locally
 

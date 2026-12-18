@@ -53,6 +53,7 @@ from genfleet.sdk import (
     OPERATOR_ONLY,
     # Approvals
     SENSITIVE_TOOLS_KEY,
+    DESIGNATED_TOOLS_KEY,
     PEER_TURN_KEY,
     CONFIRMATION_REQUESTS_KEY,
     APPROVED_CALL_KEY,

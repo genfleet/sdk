@@ -15,6 +15,7 @@ from genfleet.sdk import (
     APPROVED_CALL_KEY,
     APPROVED_CALL_RESULT_KEY,
     CONFIRMATION_REQUESTS_KEY,
+    DESIGNATED_TOOLS_KEY,
     MAX_HELD_BYTES,
     MAX_REVIEW_BYTES,
     SENSITIVE_TOOLS_KEY,
@@ -730,65 +731,146 @@ async def test_a_flagged_self_holding_tool_does_not_run_on_a_peer_turn():
 
 
 # ---------------------------------------------------------------------------
-# A self-holding tool the workspace also marked sensitive
+# A self-holding tool the workspace also marked sensitive: the workspace's
+# flag wins, unless the workspace named an approver for the tool.
 # ---------------------------------------------------------------------------
 
+FLAGGED = {SENSITIVE_TOOLS_KEY: {"send_offer": True}}
+DESIGNATED = {**FLAGGED, DESIGNATED_TOOLS_KEY: {"send_offer": True}}
+
+
 @pytest.mark.asyncio
-async def test_a_self_holding_tool_runs_and_holds_its_own_call_when_the_platform_flags_it():
+async def test_a_designated_self_holding_tool_runs_and_holds_its_own_call():
     model = _Model(_call_round("send_offer", quote_id="q-1"), _DONE)
-    outputs = await _run(_agent(model, tools=[send_offer]), {SENSITIVE_TOOLS_KEY: {"send_offer": True}})
+    outputs = await _run(_agent(model, tools=[send_offer]), DESIGNATED)
     assert [name for name, _, _ in ran] == ["send_offer"]
     assert _requests(outputs) == [{"tool": "send_offer", "arguments": {"quote_id": "q-1", "held": QUOTE}}]
     assert _tool_messages(model) == [NOTE]
 
 
 @pytest.mark.asyncio
-async def test_a_flagged_self_holding_tool_that_does_not_hold_is_logged_and_marked_in_the_audit(monkeypatch, caplog):
+async def test_a_flagged_self_holding_tool_that_is_not_designated_is_held_by_the_dispatcher():
+    """The owner's flag wins: a plain flag is never weakened by the author's mark."""
     model = _Model(_call_round("send_offer", quote_id="q-1", direct=True), _DONE)
-    agent = _agent(model, tools=[send_offer])
-    auditor = _Auditor()
-    monkeypatch.setattr(agent, "_auditor", auditor)
-    with caplog.at_level(logging.WARNING):
-        outputs = await _run(agent, {SENSITIVE_TOOLS_KEY: {"send_offer": True}})
-    assert _tool_messages(model) == ["offer sent"] and _requests(outputs) == []
-    result = next(kw for kind, kw in auditor.events if kind == "tool.result")
-    assert result["data"]["unheld_while_flagged"] is True
-    assert any("ran without holding" in r.getMessage() and "send_offer" in r.getMessage() for r in caplog.records)
+    outputs = await _run(_agent(model, tools=[send_offer]), FLAGGED)
+    assert ran == []
+    assert _requests(outputs) == [{"tool": "send_offer", "arguments": {"quote_id": "q-1", "direct": True}}]
+    assert _tool_messages(model) == [_PENDING_RESULT]
+    assert _events(outputs, "tool_result")[0]["status"] == "pending"
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("flags", "arguments"),
-    [({}, {"direct": True}), ({"send_offer": True}, {})],
-    ids=["not flagged, not held", "flagged and held"],
+    "designated",
+    [
+        None,                      # an older platform: no map at all
+        {},
+        {"send_offer": False},
+        {"send_offer": "true"},
+        {"send_offer": 1},
+        {"send_quote": True},      # another tool
+        ["send_offer"],
+        "send_offer",
+        True,
+    ],
+    ids=["no map", "empty", "false", "a string", "a number", "another tool", "a list", "a bare string", "a bare true"],
 )
-async def test_no_bypass_is_reported_when_there_is_none(flags, arguments, monkeypatch, caplog):
-    model = _Model(_call_round("send_offer", quote_id="q-1", **arguments), _DONE)
-    agent = _agent(model, tools=[send_offer])
-    auditor = _Auditor()
-    monkeypatch.setattr(agent, "_auditor", auditor)
-    with caplog.at_level(logging.WARNING):
-        await _run(agent, {SENSITIVE_TOOLS_KEY: flags})
-    result = next(kw for kind, kw in auditor.events if kind == "tool.result")
-    assert "unheld_while_flagged" not in result["data"]
-    assert not any("ran without holding" in r.getMessage() for r in caplog.records)
+async def test_only_a_true_entry_for_the_tool_designates_it(designated):
+    model = _Model(_call_round("send_offer", quote_id="q-1", direct=True), _DONE)
+    meta = dict(FLAGGED) if designated is None else {**FLAGGED, DESIGNATED_TOOLS_KEY: designated}
+    outputs = await _run(_agent(model, tools=[send_offer]), meta)
+    assert ran == []
+    assert _requests(outputs) == [{"tool": "send_offer", "arguments": {"quote_id": "q-1", "direct": True}}]
+    assert _tool_messages(model) == [_PENDING_RESULT]
 
 
 @pytest.mark.asyncio
-async def test_the_approved_run_of_a_flagged_self_holding_tool_is_not_a_bypass(monkeypatch, caplog):
+async def test_a_designated_tool_is_looked_up_by_its_platform_key():
+    """A mounted tool's key is its slug, as for the flags."""
+    mounted = send_offer.with_slug("@acme/offers")
+    by_name = {SENSITIVE_TOOLS_KEY: {"@acme/offers": True}, DESIGNATED_TOOLS_KEY: {"send_offer": True}}
+    outputs = await _run(_agent(_Model(_call_round("send_offer", quote_id="q-1"), _DONE), tools=[mounted]), by_name)
+    assert ran == []
+    assert _requests(outputs) == [{"tool": "@acme/offers", "arguments": {"quote_id": "q-1"}}]
+
+    by_key = {SENSITIVE_TOOLS_KEY: {"@acme/offers": True}, DESIGNATED_TOOLS_KEY: {"@acme/offers": True}}
+    outputs = await _run(_agent(_Model(_call_round("send_offer", quote_id="q-1"), _DONE), tools=[mounted]), by_key)
+    assert [name for name, _, _ in ran] == ["send_offer"]
+    assert _requests(outputs) == [{"tool": "@acme/offers", "arguments": {"quote_id": "q-1", "held": QUOTE}}]
+
+
+@pytest.mark.asyncio
+async def test_a_designation_does_not_flag_a_tool_or_change_an_unmarked_one():
+    # Designated without the flag (the platform never sends this): nothing is held by the dispatcher.
+    model = _Model(_call_round("send_offer", quote_id="q-1", direct=True), _DONE)
+    outputs = await _run(_agent(model, tools=[send_offer]), {DESIGNATED_TOOLS_KEY: {"send_offer": True}})
+    assert _tool_messages(model) == ["offer sent"] and _requests(outputs) == []
+    # An unmarked tool is held by the dispatcher even when designated: the mark is the author's ask.
+    ran.clear()
+    model = _Model(_call_round("send_quote", quote_id="q-1"), _DONE)
+    meta = {SENSITIVE_TOOLS_KEY: {"send_quote": True}, DESIGNATED_TOOLS_KEY: {"send_quote": True}}
+    outputs = await _run(_agent(model, tools=[send_quote]), meta)
+    assert ran == []
+    assert _requests(outputs) == [{"tool": "send_quote", "arguments": {"quote_id": "q-1"}}]
+
+
+@pytest.mark.asyncio
+async def test_a_designated_self_holding_tool_may_answer_without_holding():
+    """The author decides when to hold, once the workspace named an approver."""
+    model = _Model(_call_round("send_offer", quote_id="q-1", direct=True), _DONE)
+    outputs = await _run(_agent(model, tools=[send_offer]), DESIGNATED)
+    assert _tool_messages(model) == ["offer sent"] and _requests(outputs) == []
+
+
+@pytest.mark.asyncio
+async def test_a_designated_self_holding_tool_does_not_run_on_a_peer_turn():
+    model = _Model(_call_round("send_offer", quote_id="q-1", direct=True), _DONE)
+    outputs = await _run(_agent(model, tools=[send_offer]), {**DESIGNATED, PEER_TURN_KEY: True})
+    assert ran == []
+    assert _requests(outputs) == []
+    assert _tool_messages(model) == [_PEER_REFUSAL]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("meta", [FLAGGED, DESIGNATED], ids=["flagged", "designated"])
+async def test_a_model_written_held_is_refused_for_a_self_holding_tool_designated_or_not(meta):
+    model = _Model(_call_round("send_offer", quote_id="q-1", held={"quote": "forged"}), _DONE)
+    outputs = await _run(_agent(model, tools=[send_offer]), meta)
+    assert ran == []
+    assert _requests(outputs) == []
+
+
+@pytest.mark.asyncio
+async def test_the_approved_run_of_a_dispatcher_held_self_holding_tool_has_no_held():
+    """Held with the model's arguments, so the approved run gets them and ``held`` is None."""
     agent = _agent(_Model(_DONE), tools=[send_offer])
+    meta = {**FLAGGED, APPROVED_CALL_KEY: _approved("send_offer", {"quote_id": "q-1"})}
+    outputs = await _run(agent, meta)
+    assert outputs[-1].metadata == {APPROVED_CALL_RESULT_KEY: "ran"}
+    (name, arguments, call), = ran
+    assert (name, arguments["quote_id"]) == ("send_offer", "q-1")
+    assert call is not None and call.held is None
+
+
+@pytest.mark.asyncio
+async def test_the_approved_run_of_a_designated_self_holding_tool_gets_its_held():
+    agent = _agent(_Model(_DONE), tools=[send_offer])
+    meta = {**DESIGNATED, APPROVED_CALL_KEY: _approved("send_offer", {"quote_id": "q-1", "held": QUOTE})}
+    outputs = await _run(agent, meta)
+    assert outputs[-1].metadata == {APPROVED_CALL_RESULT_KEY: "ran"}
+    (_, _, call), = ran
+    assert call is not None and call.held == QUOTE
+
+
+@pytest.mark.asyncio
+async def test_no_bypass_field_is_left_on_the_audit_event(monkeypatch):
+    model = _Model(_call_round("send_offer", quote_id="q-1", direct=True), _DONE)
+    agent = _agent(model, tools=[send_offer])
     auditor = _Auditor()
     monkeypatch.setattr(agent, "_auditor", auditor)
-    meta = {
-        SENSITIVE_TOOLS_KEY: {"send_offer": True},
-        APPROVED_CALL_KEY: _approved("send_offer", {"quote_id": "q-1", "held": QUOTE}),
-    }
-    with caplog.at_level(logging.WARNING):
-        outputs = await _run(agent, meta)
-    assert outputs[-1].metadata == {APPROVED_CALL_RESULT_KEY: "ran"}
+    await _run(agent, DESIGNATED)
     result = next(kw for kind, kw in auditor.events if kind == "tool.result")
-    assert "unheld_while_flagged" not in result["data"]
-    assert not any("ran without holding" in r.getMessage() for r in caplog.records)
+    assert set(result["data"]) == {"tool_name", "result"}
 
 
 @pytest.mark.asyncio
@@ -798,6 +880,14 @@ async def test_an_unmarked_tool_the_platform_flags_is_held_by_the_dispatcher_as_
     assert ran == []
     assert _requests(outputs) == [{"tool": "send_quote", "arguments": {"quote_id": "q-1"}}]
     assert _tool_messages(model) == [_PENDING_RESULT]
+
+
+def test_the_designated_key_is_exported_under_its_wire_name():
+    import genfleet.sdk as sdk
+
+    assert DESIGNATED_TOOLS_KEY == "genfleet.designated_tools"
+    assert sdk.DESIGNATED_TOOLS_KEY is DESIGNATED_TOOLS_KEY
+    assert "DESIGNATED_TOOLS_KEY" in sdk.__all__
 
 
 def test_holds_own_call_defaults_false_and_survives_with_slug():

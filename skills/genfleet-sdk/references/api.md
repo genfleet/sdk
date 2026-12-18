@@ -313,7 +313,7 @@ class ToolWrapper:
 
 - `audiences=["operator", "customer"]` - who the tool is offered to. Default `["operator"]`. Empty or unknown values raise `ValueError`. The author's marking is the default; on the platform the tenant owner's per-tool setting replaces it, wider or narrower. An entry the SDK cannot read offers the tool to no one.
 - `sensitive=True` - the call does not run when the model makes it. An approver in the workspace approves the exact call, then it runs once in a follow-up turn; the model reports the outcome. Refused on a call from another agent. The owner's platform setting wins over this marking.
-- `holds_own_call=True` - the tool decides in its own code when its call waits for approval (`hold_for_approval`), so it always runs when the model calls it, even when the workspace marked it sensitive. Cannot be combined with `sensitive=True` (`ValueError`).
+- `holds_own_call=True` - the tool asks to decide in its own code when its call waits for approval (`hold_for_approval`). The workspace's setting wins: with approval on for the tool, the call is held before it runs, with the model's arguments, unless the workspace also named an approver for that tool (`metadata["genfleet.designated_tools"]`, `DESIGNATED_TOOLS_KEY`). Only then does the tool run and hold its own call. Cannot be combined with `sensitive=True` (`ValueError`).
 
 ### hold_for_approval and approved_call (0.35)
 
@@ -339,7 +339,7 @@ MAX_REVIEW_BYTES = 64 * 1024     # `review`
 - `held` and `review` are plain JSON objects, measured as `canonical_json` and copied when the hold is made. Too large (`held` plus the model's arguments over 16 KB, `review` over 64 KB), not plain JSON, an integer beyond ±(2^53 − 1), NaN or an infinity, a NUL character, or a key named `__proto__` / `constructor` / `prototype` raises `HoldError`.
 - Nothing is requested (the model gets an error text, `ok: false`) on a call from another agent, when the model's call has an argument named `held`, or when the model's own arguments can't be sent (not plain JSON, or over 16 KB by themselves). A sensitive tool's call with a model-written `held` is refused the same way.
 - `RuntimeError` outside a tool call run by `Agent` (including a task still running after the tool returned), on a second hold in one call, and inside the approved run.
-- A `holds_own_call` tool the workspace marked sensitive that returns without holding is logged as a warning and gets `unheld_while_flagged: true` on its `tool.result` audit event.
+- A `holds_own_call` tool the workspace marked sensitive without naming an approver is held before it runs, like any sensitive tool. Its approved run gets the model's arguments and `approved_call().held` is `None`: handle that case. A turn without `genfleet.designated_tools` names no approver.
 - `customer_safe=True` - **deprecated since 0.18, removed in 1.0.** Meant both audiences; emits `DeprecationWarning`. Passing it together with `audiences` raises `ValueError`. `ToolWrapper.customer_safe` is a read-only property (true when the audience is both) and assigning to it is deprecated.
 - `name` / `description` default to the function name and docstring.
 - A parameter annotated `ToolContext` (also `ToolContext | None`, `Optional[ToolContext]`) is filled by the wrapper and left out of the JSON schema.

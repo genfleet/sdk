@@ -67,13 +67,17 @@ Sizes, as :func:`canonical_json`: ``held`` at most :data:`MAX_HELD_BYTES`,
 the call's whole ``arguments`` (the model's plus ``held``) at most the same,
 and ``review`` at most :data:`MAX_REVIEW_BYTES`.
 
-A tool marked ``@tool(holds_own_call=True)`` is never held by the dispatcher,
-even when the platform's flags mark it sensitive: its code decides when to
-hold. When such a flagged tool returns without holding, ``Agent`` logs a
-warning and marks the call's ``tool.result`` audit event
-(``unheld_while_flagged``), so the bypass can be seen. On a peer turn such a flagged tool is refused like any sensitive tool,
-and :func:`hold_for_approval` on a peer turn gives the peer refusal and
-requests nothing.
+A tool marked ``@tool(holds_own_call=True)`` asks to decide its own holds.
+The workspace's flag still wins: a flagged tool is held by the dispatcher
+before it runs, marked or not, unless the workspace also named an approver
+for it. The platform lists those tools per turn
+(:data:`DESIGNATED_TOOLS_KEY`, ``{key: true}``, keyed like the flags), and
+only for a key in it does a marked, flagged tool run and hold its own call.
+So the author's mark never weakens a plain flag. Like the flags the map is
+unsigned; a forged one would lift a hold, so the platform removes any a
+caller sent, and a turn without the map designates nothing. On a peer turn a
+flagged tool is refused whatever the mark, and :func:`hold_for_approval` on a
+peer turn gives the peer refusal and requests nothing.
 """
 
 from __future__ import annotations
@@ -93,6 +97,9 @@ from typing import Any, Literal
 
 #: ``AgentInput.metadata``: the platform's per-tool sensitive flags, ``{key: bool}``.
 SENSITIVE_TOOLS_KEY = "genfleet.sensitive_tools"
+#: ``AgentInput.metadata``: the flagged tools the workspace named an approver
+#: for, ``{key: true}``. Only these may hold their own call (``holds_own_call``).
+DESIGNATED_TOOLS_KEY = "genfleet.designated_tools"
 #: ``AgentInput.metadata``: one approved call to run first, signed by the engine.
 APPROVED_CALL_KEY = "genfleet.approved_call"
 #: ``AgentInput.metadata``: the turn was started by another agent (a peer call).
@@ -244,8 +251,6 @@ class _CallScope:
     #: The arguments the model wrote (on the approved run, without ``held``).
     arguments: dict[str, Any] = field(default_factory=dict)
     peer_turn: bool = False
-    #: The workspace's flags mark this tool sensitive (it runs because it holds its own call).
-    flagged: bool = False
     #: Set only while the approved call itself runs.
     approved: ApprovedCall | None = None
     hold: _Hold | None = None
@@ -492,6 +497,18 @@ def _sensitive_flags_of(metadata: dict[str, Any] | None) -> dict[str, bool]:
     if not isinstance(raw, dict):
         return {}
     return {k: v for k, v in raw.items() if isinstance(k, str) and k and isinstance(v, bool)}
+
+
+def _designated_tools_of(metadata: dict[str, Any] | None) -> frozenset[str]:
+    """The keys the platform designated: the workspace named an approver for them.
+
+    Only a ``{str: True}`` entry counts. Anything else, or no map at all (an
+    older platform), designates nothing, so a flagged tool is held.
+    """
+    raw = (metadata or {}).get(DESIGNATED_TOOLS_KEY)
+    if not isinstance(raw, dict):
+        return frozenset()
+    return frozenset(k for k, v in raw.items() if isinstance(k, str) and k and v is True)
 
 
 def _is_peer_turn(metadata: dict[str, Any] | None) -> bool:

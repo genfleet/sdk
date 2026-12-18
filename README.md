@@ -710,7 +710,7 @@ async def send_quote(quote_id: str) -> str:
     )
 ```
 
-The request for approval carries the model's arguments plus `held`, and `review` beside them. The model gets only `note`. Once approved, the same tool is called again with the model's arguments, and `approved_call()` returns the verified call with `.held`. A call the model writes with an argument named `held` is never sent for approval, so `held` is always your code's. On a call from another agent nothing is requested. `holds_own_call=True` keeps the tool running its own hold when the workspace turns approval on for it. See [Approvals and outbound messages](docs/guides/approvals-and-messaging.md).
+The request for approval carries the model's arguments plus `held`, and `review` beside them. The model gets only `note`. Once approved, the same tool is called again with the model's arguments, and `approved_call()` returns the verified call with `.held`. A call the model writes with an argument named `held` is never sent for approval, so `held` is always your code's. On a call from another agent nothing is requested. `holds_own_call=True` lets the tool run its own hold once the workspace names an approver for it. A workspace that only turns approval on for the tool has the call held before it runs, with the model's arguments, and the approved run then has `call.held` as `None`. See [Approvals and outbound messages](docs/guides/approvals-and-messaging.md).
 
 An agent the platform did not spawn (a local `serve`, a test) has no roles: a turn without the caller key gets every tool. On the platform (`is_hosted()` is true) a missing caller gets the narrowest set, as a malformed one always does. `legacy_tools` gets every tool. An MCP tool whose name is already taken by another tool is skipped.
 

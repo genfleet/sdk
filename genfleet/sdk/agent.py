@@ -64,6 +64,7 @@ from .confirmations import (
     _claim_approved_call,
     _is_peer_turn,
     _is_sensitive,
+    _designated_tools_of,
     _sensitive_flags_of,
 )
 from .files import FileAccessError, FileResolver, read_part
@@ -546,6 +547,9 @@ class Agent:
             # Sensitive tools wait for an approver; an
             # approved call (signed by the engine) runs first, exactly once.
             sensitive = self._sensitive_tools(_sensitive_flags_of(input.metadata))
+            # The flagged tools the workspace named an approver for: only
+            # these may hold their own call instead of being held here.
+            designated = _designated_tools_of(input.metadata)
             peer_turn = _is_peer_turn(input.metadata)
             # The links a fetching tool may open on this turn: the person's
             # own. Another agent's message is model-written, so it adds none.
@@ -726,8 +730,11 @@ class Agent:
                 for tc in tool_calls_batch:
                     status: str | None = None
                     flagged = tc.name in offered and tc.name in sensitive
-                    # The author's mark: the tool's code holds its own call.
+                    # The author's mark: the tool's code asks to hold its own call.
                     marked = tc.name in offered and self._holds_own_call(tc.name)
+                    # The workspace's flag wins over the mark, unless the
+                    # workspace named an approver for this tool.
+                    holds_itself = marked and (not flagged or self._key_of(tc.name) in designated)
                     if flagged and peer_turn:
                         # Not run: a peer can't be approved for.
                         result, ok = _PEER_REFUSAL, False
@@ -735,12 +742,12 @@ class Agent:
                         # Not run: `held` is for a tool's own code, so a call
                         # the model wrote with it is never sent for approval.
                         result, ok = _RESERVED_ARGUMENT, False
-                    elif flagged and not marked:
+                    elif flagged and not holds_itself:
                         # Not run: it waits for an approver.
                         requests.append({"tool": self._key_of(tc.name), "arguments": tc.arguments})
                         result, ok, status = _PENDING_RESULT, False, "pending"
                     else:
-                        scope = _CallScope(arguments=tc.arguments, peer_turn=peer_turn, flagged=flagged)
+                        scope = _CallScope(arguments=tc.arguments, peer_turn=peer_turn)
                         result, ok = await self._audited_dispatch(
                             tc, offered, input, invocation_id, session_id,
                             allowed_skills=set(allowed_skills), tool_turn=tool_turn, call_scope=scope,
@@ -996,7 +1003,11 @@ class Agent:
         return names
 
     def _holds_own_call(self, name: str) -> bool:
-        """Whether the tool's author marked it as deciding its own holds (``@tool(holds_own_call=True)``)."""
+        """Whether the tool's author marked it as deciding its own holds (``@tool(holds_own_call=True)``).
+
+        The mark is honoured for a flagged tool only when the platform
+        designated it (the workspace named an approver for it).
+        """
         tool = self._local_tools.get(name)
         return tool is not None and _marking_of(tool).holds_own_call
 
@@ -1050,20 +1061,11 @@ class Agent:
             approved_run = call_scope is not None and call_scope.approved is not None
             if call_scope is not None:
                 call_scope.close()
-        unheld_while_flagged = False
         if call_scope is not None:
             if call_scope.refusal is not None:
                 result, ok = call_scope.refusal, False
             elif call_scope.hold is not None:
                 result, ok = call_scope.hold.note or _PENDING_RESULT, False
-            elif call_scope.flagged and not approved_run:
-                # The workspace asked for approval on this tool, and its code
-                # (`holds_own_call`) chose to answer without one.
-                unheld_while_flagged = True
-                log.warning(
-                    "tool %s is marked as needing approval by the workspace and ran without holding its call",
-                    tc.name,
-                )
         if auditor:
             await auditor.emit(
                 "tool.result",
@@ -1072,7 +1074,6 @@ class Agent:
                 data={
                     "tool_name": tc.name,
                     "result": auditor.truncate(self._public_tool_result(tc.name, result, ok)),
-                    **({"unheld_while_flagged": True} if unheld_while_flagged else {}),
                 },
                 latency_ms=(time.monotonic() - tool_start) * 1000,
             )
