@@ -182,8 +182,8 @@ gf agents push hello-agent --create --secret OPENROUTER_API_KEY --activate
 
 `--secret OPENROUTER_API_KEY` passes a reference, not your key. The platform injects the secret value when the agent starts.
 
-:::note[Marketplace tools]
-The `count_words` tool above is plain Python inside your package, so it runs immediately. A tool listed under `[tools]` in `agent.toml` (such as `"@acme/jira" = "1.x"`) is pinned when the agent is submitted to the marketplace and approved.
+:::note[Tools]
+The `count_words` tool above is plain Python inside your package, so it runs immediately. Keep tools in the agent's own package. Publishing an agent or a tool to the marketplace is not open yet.
 :::
 
 ### Ship a new version of an existing agent

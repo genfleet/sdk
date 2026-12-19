@@ -1,18 +1,12 @@
 # Writing a connector (a marketplace tool)
 
-A connector is a tool you publish once, for many workspaces to use. Each
-workspace installs it with its own settings and its own credentials, and
-agents name it in their manifest's `[tools]` table. The same published code
-then runs for every workspace, against that workspace's account.
+A connector is a tool meant to be installed by many workspaces, each with its
+own settings and credentials. Publishing a connector to the marketplace is not
+open yet. For now, keep tools in your agent's own package, as the
+[publish guide](../../README.md#publish-on-genfleet-private-beta) does.
 
-This guide builds `@acme/tickets`, a tool that opens a ticket in a helpdesk.
-
-> **Beta:** for now, keep tools in your agent's own package, as the
-> [publish guide](../../README.md#publish-on-genfleet-private-beta) does.
-> An agent that names a marketplace tool can't be started until the agent is
-> submitted to the marketplace and approved, with that tool pinned. A tool that
-> isn't published yet can't be pinned, so the submission fails. Use this guide
-> to build and test a connector ahead of that.
+This guide builds `@acme/tickets`, a tool that opens a ticket in a helpdesk,
+and shows how to test it on your machine.
 
 ## Layout
 
@@ -26,8 +20,7 @@ acme-tickets/
     test_tool.py
 ```
 
-`gf tools push acme-tickets` uploads this directory. The manifest must be at
-its root.
+The manifest must be at the root of this directory.
 
 ## The manifest
 
@@ -138,7 +131,7 @@ def _send(request: urllib.request.Request) -> str:
   naming the secret. The error never includes a value, but it does describe
   setup (which variable or binding is missing). Log it, and give the model a
   fixed message instead, since on a customer-facing tool the model's words
-  reach customers.
+  reach customers. Never ask the user to paste a credential into the chat.
 - `base_url` comes from whoever installed the tool, so check it before use.
   The tool accepts only `https://` URLs (`urllib` would otherwise also open
   `file:` and `ftp:` URLs), and it doesn't follow redirects, because a
@@ -338,51 +331,3 @@ slugs that are installed.
 For an agent's unit tests you don't need to install anything: pass
 `load_tools(..., resolver=...)` an object whose `resolve(ref)` returns a stand-in.
 The [agent factory guide](agent-factory.md#testing-it) shows one.
-
-## Publishing
-
-```bash
-gf tools digest acme-tickets    # the digest, computed offline
-gf tools push acme-tickets      # validate, archive, store
-```
-
-`gf tools push` validates the manifest before uploading anything. It archives
-the directory deterministically and checks that the registry stored the same
-digest. On its own, that only stores the archive: no agent can name it yet.
-
-To submit it for review, the tool needs an entry in your workspace. Create
-one in the web app under **Tools → My tools → Create tool**, then pass that
-tool's id:
-
-```bash
-gf tools push acme-tickets --tool-id <the tool's id>   # store and submit for review
-```
-
-The submission carries the `version` from your manifest.
-
-What happens next:
-
-1. **Review.** A Genfleet reviewer approves the submission before anything can
-   use it. Only then does the slug resolve: an agent's `[tools]` spec can match
-   this version from that point on.
-2. **Pinning.** When an agent that names `@acme/tickets` is submitted, its spec
-   is resolved to an exact version and digest. The agent keeps running that
-   version until the agent is submitted again. See [what gets pinned](manifest.md#what-gets-pinned).
-3. **Mounting.** On the platform the reviewed archive is mounted next to the
-   agent, and `load_tools()` imports `entry` from it. An agent that names a
-   tool can't be started until the agent is submitted and approved, with the
-   tool pinned.
-4. **Settings and secrets.** Each workspace that installs the tool fills in its
-   `[config]` and binds its `[secrets]` in the tool's settings. A workspace that
-   installs a marketplace *agent* that uses your tool also has to grant that
-   agent the tool's secrets. Until it does, `ctx.secret(...)` raises
-   `ToolSecretError`, saying to bind the secret in the tool's settings and
-   grant it to the agent. An exception from a tool ends the agent's turn,
-   which is why the example catches it, logs it, and gives the model a fixed
-   "isn't set up yet" message.
-
-   Never ask the user to paste a credential into the chat.
-
-To ship a fix, bump `version`, push, and submit again. Agents whose spec
-matches the new version (`"1.x"` matches `1.0.1`) get it when they are next
-pinned.
