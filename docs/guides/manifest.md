@@ -401,11 +401,9 @@ yourself.
 
 ### `[tools]` and `[mcps]`
 
-> **Beta:** for now, keep your tools in your agent's own package, as the
-> [publish guide](../../README.md#publish-on-genfleet-private-beta) does. An
-> agent that names a marketplace tool here can't be started until the agent is
-> submitted to the marketplace and approved, with that tool pinned. A tool that
-> isn't published yet can't be pinned, so the submission fails.
+> **Beta:** publishing to the marketplace is not open yet. Keep your tools in
+> your agent's own package, as the
+> [publish guide](../../README.md#publish-on-genfleet-private-beta) does.
 
 Each key is a tool slug and each value is a version spec. Both tables use the
 same format, and both spellings below are equivalent:
@@ -440,14 +438,9 @@ You never write a hash. Two things are pinned for you:
   agent by that digest. `gf agents digest <dir>` prints the same digest without
   uploading anything. `gf agents push --update <dir>` runs a new push on the
   agent that already exists, so it keeps its id and history.
-- **The tools it names.** When you submit the agent to the marketplace, each
-  `[tools]` spec is resolved to one exact version and that version's digest.
-  These are recorded alongside the agent's archive, not written into your
-  `agent.toml`, so the archive's digest still covers exactly the code you
-  pushed. A spec that matches no published version, or a tool your workspace's
-  plan can't use, fails the submission. An agent that names a
-  marketplace tool can't be started until the agent is submitted and approved,
-  with that tool pinned.
+- **The tools it names.** `[tools]` names marketplace tools. Publishing to the
+  marketplace is not open yet, so leave `[tools]` empty and keep tools in the
+  agent's own package.
 
 In the SDK, a `ToolRef` read from your manifest has `spec` set and `version`
 and `digest` empty (`is_pinned` is `False`). A resolved one carries all three.
@@ -461,7 +454,7 @@ tool together.
 ## Tool manifest
 
 A marketplace tool (a connector) has its own `genfleet.toml` at the root of
-the directory you pass to `gf tools push`:
+the tool's directory:
 
 ```text
 acme-tickets/
@@ -497,7 +490,7 @@ description = "Helpdesk API token"
 | Key | Required | Default | Meaning |
 |-----|----------|---------|---------|
 | `slug` | yes | | `@scope/name`, with the same rules as an agent's `[tools]` keys. Agents name the tool by this slug. |
-| `version` | yes | | The version you are publishing. Write it as `MAJOR.MINOR.PATCH`: agents' specs (`1.x`, `1.4.x`) match it by prefix. The parser accepts any string. `gf tools push --tool-id` submits this exact version. |
+| `version` | yes | | The tool's version. Write it as `MAJOR.MINOR.PATCH`: agents' specs (`1.x`, `1.4.x`) match it by prefix. The parser accepts any string. |
 | `kind` | no | `"cli"` | One of `"cli"`, `"http"`, `"mcp_stdio"`, `"mcp_http"`. See below. |
 | `description` | no | `""` | What the tool does. |
 | `entry` | yes | | `module:callable`, the function (or `@tool` object) `load_tools()` hands to the agent. The module path is relative to the tool's directory: `acme_tickets:create_ticket` is `create_ticket` in `acme_tickets.py`. |
@@ -509,8 +502,7 @@ whatever its `kind`: it imports `entry` from the tool's directory and returns
 the callable. Locally it uses whatever the installed tool package provides
 (see the [connectors guide](connectors.md#using-a-tool-from-an-agent-locally)).
 
-**`sensitive`.** The platform reads this when the tool is published and uses
-it as the tool's default on every turn. It can only add the marking: a tool
+**`sensitive`.** The platform uses this as the tool's default on every turn. It can only add the marking: a tool
 whose code says `@tool(sensitive=True)` stays sensitive even if the manifest
 says `false`. The SDK itself doesn't read this key on a local run. To test the
 approval flow locally, mark the function with `@tool(sensitive=True)`.

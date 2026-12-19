@@ -66,7 +66,7 @@ Full documentation is published at **[docs.genfleet.ai/sdk](https://docs.genflee
 - [`agent.toml` reference](docs/guides/manifest.md): agent and tool manifests, settings and connectors, version specs, and what gets pinned
 - [Agent views](docs/guides/views.md): pages your agent serves to the workspace, with the signed-in viewer
 - [The agent factory](docs/guides/agent-factory.md): `build_agent(remote_tools=())`, peer agents as tools, and model config
-- [Writing a connector](docs/guides/connectors.md): a marketplace tool with `ToolContext`, local testing, and publishing
+- [Writing a connector](docs/guides/connectors.md): a marketplace tool with `ToolContext` and local testing
 - [Approvals and outbound messages](docs/guides/approvals-and-messaging.md): sensitive tools, `send_message`, `escalate` to alert staff, `call_connection` for the workspace's own API, and connector tools and `reply`
 - [Scheduled and event-driven work](docs/guides/triggers.md): triggers without a scheduler, idempotency, and the background scope
 - [Workflow state](docs/guides/state.md): checkpoints, pause/resume, effect claims, and storage limits
