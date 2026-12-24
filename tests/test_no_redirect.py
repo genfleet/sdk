@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from genfleet.sdk import config
+from genfleet.sdk import config, retrieval
 from genfleet.sdk._http import REDIRECT_REFUSED
 from genfleet.sdk.channels import (
     CHANNELS_TOKEN_ENV,
@@ -107,3 +107,14 @@ def test_no_sdk_module_opens_a_url_with_the_redirect_following_default():
             if {"urlopen", "build_opener"} & set(names):
                 offenders.append(f"{source.relative_to(package)}:{node.lineno}")
     assert offenders and all(o.startswith("_http.py:") for o in offenders), offenders
+
+
+@pytest.mark.parametrize("status", REDIRECTS)
+async def test_a_document_search_refuses_a_redirect(raw_server, elsewhere, monkeypatch, status):
+    _redirect(raw_server, status, elsewhere)
+    monkeypatch.setenv(retrieval.RETRIEVAL_URL_ENV, f"http://127.0.0.1:{raw_server.port}/retrieval")
+    monkeypatch.setenv(retrieval.RETRIEVAL_TOKEN_ENV, "spawn-token")
+    with pytest.raises(retrieval.RetrievalError) as caught:
+        await retrieval.search("warranty", metadata={"session_id": "s", "turn_id": "t"})
+    assert caught.value.code == "unavailable"
+    assert len(raw_server.requests) == 1 and elsewhere.requests == []

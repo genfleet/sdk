@@ -28,7 +28,7 @@ through a symlink or outside the knowledge folder, is refused with
 ``KnowledgeError``. Errors name the path and the problem, never a file's
 text, so a path a model chose can be passed in as it is.
 
-These are plain file reads: there is no search here.
+These are plain file reads: to search by topic, use :mod:`genfleet.sdk.retrieval`.
 """
 
 from __future__ import annotations

@@ -82,6 +82,7 @@ from .files import FileAccessError, FileResolver, read_part
 from .platform_files import PlatformFileResolver
 from .parts import ImagePart, UnsupportedInput, looks_like, media_of, mime_patterns, refused_types
 from .connector_calls import ConnectorTool
+from .retrieval import SEARCH_TOOL_NAME, SearchTool, search_offered
 from .tool_turn import ToolTurn, links_in
 from .tool_turn import _current as _tool_turn_var
 from ._text_calls import could_be_tool_call_text, tool_calls_in_text
@@ -213,6 +214,8 @@ def _local_tools_of(
     unwrapped: list[tuple[str, ToolProtocol]] = []
     for entry in entries:
         tool, name = _as_tool(entry)
+        if isinstance(tool, SearchTool):
+            continue  # `Agent` offers the built-in search itself, turn by turn
         if not isinstance(tool, ToolWrapper):
             unwrapped.append((name, tool))
             continue
@@ -374,6 +377,12 @@ class Agent:
     a user message and everything up to the next one, so a tool call is never
     sent without its result. Memory still stores every turn; ``None`` (the
     default) sends the whole thread.
+
+    On the platform, when the workspace gave the agent documents to search,
+    the model is also offered the built-in tool ``search_knowledge``
+    (`genfleet.sdk.retrieval`). A tool of yours with that name, an MCP
+    server's or a connection's is kept and the built-in one is left out,
+    with a logged warning.
     """
 
     def __init__(
@@ -437,6 +446,11 @@ class Agent:
         # Functions become ToolWrappers, ToolProtocol objects are held as is,
         # and on a name collision a function wins (`_local_tools_of`).
         self._local_tools = _local_tools_of(tools or [], skills_configured=bool(self._skills))
+
+        # The platform's document search, offered on the turns the platform
+        # says so (`_offers_search`).
+        self._search_tool = SearchTool()
+        self._search_shadow_warned = False
 
         # MCP tool registry — populated on first run()
         self._mcp_tools: dict[str, Any] = {}
@@ -559,6 +573,9 @@ class Agent:
                     },
                 ))
                 offered.add(SKILL_TOOL_NAME)
+            if self._offers_search(input.metadata, caller, audience_overrides):
+                tool_schemas.append(self._search_tool.schema())
+                offered.add(SEARCH_TOOL_NAME)
 
             # Sensitive tools wait for an approver; an
             # approved call (signed by the engine) runs first, exactly once.
@@ -1036,6 +1053,26 @@ class Agent:
         }
         return names
 
+    def _offers_search(
+        self, metadata: dict[str, Any], caller: Caller | None, overrides: dict[str, frozenset[Audience]]
+    ) -> bool:
+        """Whether this turn's model gets the built-in ``search_knowledge``.
+
+        Only when the platform says the agent has documents to search, and
+        never when the agent has a tool of that name, whoever this turn's
+        caller is: a customer must not get another tool under the name of an
+        operator-only one. Offered to operators and customers unless the
+        workspace's setting for the name says otherwise.
+        """
+        if not search_offered(metadata):
+            return False
+        if SEARCH_TOOL_NAME in self._local_tools or SEARCH_TOOL_NAME in self._mcp_tools:
+            if not self._search_shadow_warned:
+                self._search_shadow_warned = True
+                log.warning("the built-in tool %r is not offered: the agent has a tool of that name", SEARCH_TOOL_NAME)
+            return False
+        return may_offer(caller, effective_audiences(SEARCH_TOOL_NAME, None, EVERYONE, overrides))
+
     def _key_of(self, name: str) -> str:
         """The platform's key for a tool: a manifest tool's slug key, else its name."""
         tool = self._local_tools.get(name)
@@ -1181,6 +1218,8 @@ class Agent:
             return await local.call(tc), True
         if tc.name in self._mcp_tools:
             return await self._call_mcp_tool(tc)
+        if tc.name == SEARCH_TOOL_NAME:
+            return await self._search_tool.call_reporting(tc)
         return f"Error: tool '{tc.name}' not found", False
 
     async def _init_mcp(self) -> None:
