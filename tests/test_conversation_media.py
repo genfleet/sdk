@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import base64
 import json
+from importlib.metadata import EntryPoint
+from types import SimpleNamespace
 
 import pytest
 
 from genfleet.sdk import MODEL_VISION_METADATA_KEY, Agent, AgentInput, UnsupportedInput, part_for, tool
+from genfleet.sdk import models as models_mod
 from genfleet.sdk.files import FileNotFound
 from genfleet.sdk.models import FakeModelClient, ScriptedModelClient, Step, is_unsupported_capability
 from genfleet.sdk.parts import refused_types
@@ -76,9 +79,22 @@ class Blind(ScriptedModelClient):
             yield out
 
 
-def _agent(client, **kwargs) -> Agent:
+_installed = SimpleNamespace(client=None)
+
+
+def _factory(config):
+    """The entry point of the installed client: active for a plain model id."""
+    return None if "/" in config["model"] else _installed.client
+
+
+def _agent(client, *, model: dict | None = None, **kwargs) -> Agent:
+    """An agent built where ``client`` is the installed model client."""
     kwargs.setdefault("files", Files())
-    return Agent(role="r", model={"model": "catalog-model"}, model_client=client, **kwargs)
+    entry = EntryPoint(name="installed", value=f"{__name__}:_factory", group=models_mod.ENTRY_POINT_GROUP)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(_installed, "client", client)
+        patch.setattr(models_mod, "_entry_points", lambda: [entry])
+        return Agent(role="r", model=model or {"model": "catalog-model"}, **kwargs)
 
 
 def _photo_turn(message: str = "what is it?", **metadata) -> AgentInput:
@@ -140,13 +156,14 @@ async def test_declared_types_still_narrow(declared: list[str]) -> None:
 # -- the same over ``serve`` ----------------------------------------------
 
 
-def _post(agent: Agent, method: str, parts: list[dict], **params) -> dict:
+def _post(agent: Agent, method: str, parts: list[dict], *, types: list[str] | None = None, **params) -> dict:
     pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
 
     from genfleet.sdk.serve import create_app
 
-    return TestClient(create_app(agent)).post("/", json={"jsonrpc": "2.0", "id": 1, "method": method, "params": {
+    app = create_app(agent, accepted_input_types=types)
+    return TestClient(app).post("/", json={"jsonrpc": "2.0", "id": 1, "method": method, "params": {
         "message": {"messageId": "m", "role": "ROLE_USER", "parts": parts}, "metadata": STAMP, **params,
     }}).json()
 
@@ -201,6 +218,18 @@ def test_serve_keeps_a_declared_agents_narrowing() -> None:
     assert client.calls == []
 
 
+@pytest.mark.parametrize("part", [PHOTO, {"type": "file", "file": {"uri": REF, "mimeType": "image/webp"}}], ids=["v1", "older"])
+@pytest.mark.parametrize("method", ["SendMessage", "SendStreamingMessage", "tasks/send"])
+def test_an_app_that_asks_for_no_types_is_text_only(method: str, part: dict) -> None:
+    client = FakeModelClient(["ok"])
+    assert _post(_agent(client), method, [part], types=[])["error"]["code"] == -32005
+    assert client.calls == []
+
+
+def test_an_empty_list_on_the_agent_is_nothing_declared() -> None:
+    assert "result" in _post(_agent(FakeModelClient(["ok"]), accepts=[]), "SendMessage", [PHOTO])
+
+
 # -- when the image goes to the model -------------------------------------
 
 
@@ -210,7 +239,8 @@ def test_serve_keeps_a_declared_agents_narrowing() -> None:
     (True, False, True),
     (None, None, False),
     (None, False, False),
-    (False, True, True),
+    # The agent's own ``False`` wins over the turn.
+    (False, True, False),
     # Only the platform's ``True`` counts.
     (None, "true", False),
     (None, 1, False),
@@ -218,13 +248,112 @@ def test_serve_keeps_a_declared_agents_narrowing() -> None:
 async def test_the_model_config_or_the_turn_says_the_model_takes_images(config, stamp, sent) -> None:
     client, files = FakeModelClient(["ok"]), Files()
     model = {"model": "catalog-model", **({} if config is None else {"vision": config})}
-    agent = Agent(role="r", model=model, model_client=client, files=files)
+    agent = _agent(client, model=model, files=files)
     metadata = {} if stamp is None else {MODEL_VISION_METADATA_KEY: stamp}
     await _outputs(agent, AgentInput(message="see", parts=[part_for("image/webp", uri=REF)], metadata=metadata))
     assert _has_image(client.calls[0]) is sent
     assert files.reads == ([REF] if sent else [])
     if not sent:
         assert client.calls[0][-1]["content"] == f"see\n{LINE}"
+
+
+@pytest.mark.parametrize("vision", [None, True])
+async def test_a_client_the_code_passed_is_not_the_platforms(vision) -> None:
+    client = FakeModelClient(["ok"])
+    model = {"model": "catalog-model", **({} if vision is None else {"vision": vision})}
+    await _outputs(Agent(role="r", model=model, model_client=client, files=Files()), _photo_turn())
+    assert _has_image(client.calls[0]) is bool(vision)
+
+
+def _sse(*events: dict, named: bool = False) -> str:
+    return "".join((f"event: {e['type']}\n" if named else "") + f"data: {json.dumps(e)}\n\n" for e in events)
+
+
+OPENAI_REPLY = _sse(
+    {"id": "1", "object": "chat.completion.chunk", "created": 1, "model": "m",
+     "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": None}]},
+    {"id": "1", "object": "chat.completion.chunk", "created": 1, "model": "m",
+     "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+) + "data: [DONE]\n\n"
+ANTHROPIC_REPLY = _sse(
+    {"type": "message_start", "message": {"id": "1", "type": "message", "role": "assistant", "model": "m", "content": [],
+                                          "stop_reason": None, "stop_sequence": None,
+                                          "usage": {"input_tokens": 1, "output_tokens": 1}}},
+    {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+    {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "ok"}},
+    {"type": "content_block_stop", "index": 0},
+    {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None}, "usage": {"output_tokens": 1}},
+    {"type": "message_stop"},
+    named=True,
+)
+GEMINI_REPLY = _sse({"candidates": [{"content": {"role": "model", "parts": [{"text": "ok"}]}, "finishReason": "STOP"}]})
+
+
+def _direct_agent(provider: str, transport, patch: pytest.MonkeyPatch, vision: bool | None) -> Agent:
+    """An agent on a real direct adapter whose HTTP goes to ``transport``."""
+    import httpx
+
+    names = {"openai": "gpt-4o-mini", "anthropic": "claude-sonnet-4-6", "gemini": "gemini-2.5-flash",
+             "openrouter": "google/gemini-2.5-flash"}
+    if provider == "anthropic":
+        anthropic = pytest.importorskip("anthropic")
+        real = anthropic.AsyncAnthropic
+        patch.setattr(anthropic, "AsyncAnthropic", lambda **k: real(**k, max_retries=0, http_client=httpx.AsyncClient(transport=transport)))
+    elif provider == "gemini":
+        genai = pytest.importorskip("google.genai")
+        real = genai.Client
+        options = genai.types.HttpOptions(httpx_async_client=httpx.AsyncClient(transport=transport))
+        patch.setattr(genai, "Client", lambda **k: real(**k, http_options=options))
+    else:
+        openai = pytest.importorskip("openai")
+        from genfleet.sdk.providers import openai as adapter
+
+        patch.setattr(adapter, "AsyncOpenAI", lambda **k: openai.AsyncOpenAI(
+            **k, max_retries=0, http_client=httpx.AsyncClient(transport=transport)))
+    model = {"model": f"{provider}/{names[provider]}", "api_key": "k", **({} if vision is None else {"vision": vision})}
+    # The platform's client is installed too, and leaves a provider's model alone.
+    return _agent(FakeModelClient([]), model=model)
+
+
+@pytest.mark.parametrize("vision", [None, False, True])
+@pytest.mark.parametrize(("provider", "reply", "host"), [
+    ("openai", OPENAI_REPLY, "api.openai.com"),
+    ("openrouter", OPENAI_REPLY, "openrouter.ai"),
+    ("anthropic", ANTHROPIC_REPLY, "api.anthropic.com"),
+    ("gemini", GEMINI_REPLY, "generativelanguage.googleapis.com"),
+])
+async def test_a_direct_provider_ignores_what_the_turn_says(monkeypatch, provider, reply, host, vision) -> None:
+    import httpx
+
+    for name in ("OPENAI_BASE_URL", "ANTHROPIC_BASE_URL", "GOOGLE_GEMINI_BASE_URL", "GOOGLE_GENAI_USE_VERTEXAI"):
+        monkeypatch.delenv(name, raising=False)
+    sent: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=reply)
+
+    outputs = await _outputs(_direct_agent(provider, httpx.MockTransport(answer), monkeypatch, vision), _photo_turn())
+    assert _text(outputs) == "ok"
+    assert [r.url.host for r in sent] == [host]
+    body = sent[0].content.decode()
+    # The bytes, in either base64 alphabet, not only the shape of the block.
+    assert (B64 in body or base64.urlsafe_b64encode(WEBP).decode() in body) is bool(vision)
+    assert LINE in body
+
+
+async def test_a_direct_providers_own_image_error_is_not_repeated(monkeypatch) -> None:
+    import httpx
+
+    sent: list[httpx.Request] = []
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(400, json={"error": {"message": "no images", "code": "invalid_image"}})
+
+    with pytest.raises(Exception, match="no images"):
+        await _outputs(_direct_agent("openai", httpx.MockTransport(refuse), monkeypatch, True), _photo_turn())
+    assert len(sent) == 1
 
 
 # -- a model that turns out not to take images ----------------------------
@@ -246,6 +375,43 @@ async def test_the_repeat_never_says_an_image_was_shown() -> None:
     await _outputs(_agent(client), AgentInput(message="see", parts=[photo, photo], metadata=STAMP))
     assert "shown once" in str(client.asked[0])
     assert client.asked[1][-1]["content"] == f"see\n{LINE}\n{LINE}"
+
+
+async def test_memory_keeps_one_answer_and_no_image() -> None:
+    saved: dict[str, list] = {}
+
+    class Memory:
+        async def load(self, session_id):
+            return []
+
+        async def save(self, session_id, history):
+            saved[session_id] = history
+
+        async def clear(self, session_id):
+            pass
+
+    await _outputs(_agent(Blind(["A door."]), memory=Memory()), _photo_turn(session_id="s"))
+    assert [(m.role, m.content) for m in saved["s"]] == [("user", f"what is it?\n{LINE}"), ("assistant", "A door.")]
+
+
+@pytest.mark.parametrize("always", [False, True])
+async def test_the_audit_log_closes_the_refused_call(always: bool) -> None:
+    events: list = []
+    audit = {"backend": "callback", "callback": events.append}
+    agent = _agent(Blind(["A door."], always=always), audit=audit)
+    if always:
+        with pytest.raises(CodedError):
+            await _outputs(agent, _photo_turn())
+    else:
+        await _outputs(agent, _photo_turn())
+    # A call that ends the turn is closed by `invocation.error`, as before.
+    last = [("invocation.error", "error")] if always else [("llm.response", "ok"), ("invocation.end", "ok")]
+    assert [(e.event_type, e.status) for e in events] == [
+        ("invocation.start", "ok"), ("llm.request", "ok"), ("llm.response", "error"), ("llm.request", "ok"), *last,
+    ]
+    refused = events[2]
+    assert (refused.data["error_type"], refused.data["message"]) == ("CodedError", "the model said no")
+    assert refused.invocation_id == events[1].invocation_id and refused.latency_ms is not None
 
 
 async def test_a_second_refusal_ends_the_turn() -> None:

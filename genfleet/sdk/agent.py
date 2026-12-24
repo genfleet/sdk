@@ -21,7 +21,9 @@ from .state_store import StateStore, state_for
 MEMORY_METADATA_KEY = "genfleet.memory"
 
 #: ``AgentInput.metadata`` key the platform sets per turn: ``True`` when the
-#: model this turn runs on takes images. The platform removes a caller's own
+#: platform's model for this agent takes images. ``Agent`` reads it only when
+#: its code leaves ``vision`` unset and its model calls go through the model
+#: client installed on the platform. The platform removes a caller's own
 #: value. Under a ``serve`` you host yourself request metadata passes through,
 #: so there a caller can set it: it only decides whether an image the turn was
 #: already allowed to carry is sent as an image or described, never what is
@@ -32,6 +34,7 @@ from .memory.window import load_recent, recent_turns
 from . import turn as _turn
 from .models import ModelClient, discover_model_client, is_unsupported_capability
 from .providers import provider_for
+from .providers.base import DirectProvider
 from .schemas import (
     TOOL_EVENT_KEY,
     AgentInput,
@@ -403,7 +406,7 @@ class Agent:
         self._max_history_turns = max_history_turns
         # The file types this agent takes besides text (`serve` advertises
         # and enforces them). Images go to the model as images when the model
-        # config says ``vision``; every other file is described, never sent.
+        # takes them (`_takes_images`); every other file is described.
         # A `serve(accepted_input_types=…)` override doesn't change this: it
         # rides on each turn it admits (`AgentInput._served_input_types`).
         self.accepted_input_types: tuple[str, ...] = mime_patterns(accepts)
@@ -418,6 +421,10 @@ class Agent:
         self._model_config = model
 
         self._provider: ModelClient = _model_client_for(model, model_client)
+        # Whether what the platform says about the turn's model describes the
+        # one called here: only for an installed client. Not for a direct
+        # provider, nor for a client the code passed, whose model is unknown.
+        self._on_platform_model = model_client is None and not isinstance(self._provider, DirectProvider)
         self._memory: Memory | None = memory_for(memory)
         self._state: StateStore | None = state_for(state)
         self._auditor: Auditor | None = audit_for(audit)
@@ -659,6 +666,22 @@ class Agent:
                     if not images_sent or answered or not is_unsupported_capability(exc):
                         raise
                     log.warning("the model does not take this turn's images; asking again without them")
+                    if auditor:
+                        # Closes this call's `llm.request`; the repeat opens its own.
+                        await auditor.emit(
+                            "llm.response",
+                            invocation_id=invocation_id,
+                            session_id=session_id,
+                            data={
+                                "content": None,
+                                "tool_calls": None,
+                                "token_usage": None,
+                                "error_type": type(exc).__name__,
+                                "message": str(exc),
+                            },
+                            latency_ms=(time.monotonic() - llm_start) * 1000,
+                            status="error",
+                        )
                     images_sent = False
                     turn_text = _described(input)
                     messages[user_index] = {"role": "user", "content": turn_text}
@@ -913,15 +936,26 @@ class Agent:
         else:
             await self._memory.save(session_id, list(history) + turn)
 
+    def _takes_images(self, metadata: dict[str, Any]) -> bool:
+        """Whether this turn's images go to the model as images.
+
+        ``vision`` in the model config decides when it is set, either way.
+        Left unset, the platform's ``MODEL_VISION_METADATA_KEY`` on the turn
+        does (exactly ``True``), when it describes the model this agent calls.
+        """
+        configured = self._model_config.get("vision")
+        if configured is not None:
+            return bool(configured)
+        return self._on_platform_model and metadata.get(MODEL_VISION_METADATA_KEY) is True
+
     async def _user_content(self, input: AgentInput) -> tuple[str, str | list[dict]]:
         """The turn as text (files described), and the user message for the model.
 
         Without files both are ``input.message``. Each file adds a line that
         names it (``describe``): kind, name, type and size, never its bytes.
-        When the model takes images (``vision`` in the model config, or the
-        platform's ``MODEL_VISION_METADATA_KEY`` on the turn), an image of a
-        common type is also sent as image content (OpenAI ``image_url`` form, a data URL;
-        each provider converts it), within the turn's limits: at most
+        When the model takes images (`_takes_images`), an image of a common
+        type is also sent as image content (OpenAI ``image_url`` form, a data
+        URL; each provider converts it), within the turn's limits: at most
         ``max_images_per_turn`` read attempts (sent or failed, so also at most
         that many resolver calls) and ``max_image_bytes_per_turn`` bytes in
         all, each at most ``MAX_MODEL_IMAGE_BYTES``. A repeated image (the
@@ -940,8 +974,7 @@ class Agent:
         outcomes: dict[str, str | None] = {}
         attempts = 0
         budget = self._max_image_bytes_per_turn
-        # Exactly ``True``: any other value on the turn says nothing.
-        vision = bool(self._model_config.get("vision")) or input.metadata.get(MODEL_VISION_METADATA_KEY) is True
+        vision = self._takes_images(input.metadata)
         for part in media:
             # Only images a vision model takes are read; every other file
             # is described without touching the resolver.
