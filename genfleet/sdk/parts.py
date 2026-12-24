@@ -149,22 +149,24 @@ def _is_conversation_media(part: _MediaPart) -> bool:
     )
 
 
-def refused_types(parts: Iterable[Any], accepted: Iterable[str]) -> list[str]:
+def refused_types(parts: Iterable[Any], accepted: Iterable[str], *, text_only: bool = False) -> list[str]:
     """The MIME types among ``parts`` an agent does not take, sorted; empty when it takes them all.
 
     ``accepted`` is what the agent declared. One that declared types takes
     those and nothing else. One that declared none takes text, and the
     pictures the platform puts on a conversation's turn
     (``CONVERSATION_MEDIA_TYPES`` by a ``genfleet-file:`` reference): an
-    inline image, or one at any other ``uri``, is still refused.
+    inline image, or one at any other ``uri``, is still refused. With
+    ``text_only`` an empty ``accepted`` takes text alone.
 
-    Every server and ``Agent.run`` decide with this, so what one admits the
-    next does not refuse.
+    ``serve`` and ``Agent.run`` decide with this. A server of your own in
+    front of an ``Agent`` should too, so that it refuses no more than the
+    agent does.
     """
     declared = tuple(accepted)
     return sorted({
         p.mime_type for p in media_of(parts)
-        if not (accepts(p.mime_type, declared) if declared else _is_conversation_media(p))
+        if not (accepts(p.mime_type, declared) if declared else not text_only and _is_conversation_media(p))
     })
 
 

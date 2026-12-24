@@ -156,10 +156,10 @@ def _part_in(raw: Any) -> Part | None:
     raise _PartError(_INVALID_PARAMS, "Invalid request parameters: unrecognised part.")
 
 
-def _parts_in(raw_parts: list[Any], accepted: tuple[str, ...]) -> list[Part]:
+def _parts_in(raw_parts: list[Any], accepted: tuple[str, ...], *, text_only: bool = False) -> list[Part]:
     """The request's parts, typed; raises ``_PartError`` for one the agent does not accept."""
     parts = [p for p in (_part_in(raw) for raw in raw_parts) if p is not None]
-    refused = refused_types(parts, accepted)
+    refused = refused_types(parts, accepted, text_only=text_only)
     if refused:
         error = UnsupportedInput(refused, accepted)
         raise _PartError(
@@ -169,7 +169,7 @@ def _parts_in(raw_parts: list[Any], accepted: tuple[str, ...]) -> list[Part]:
 
 
 def _build_v1_input(
-    params: dict[str, Any], *, accepted: tuple[str, ...] = (), accept_history: bool = False
+    params: dict[str, Any], *, accepted: tuple[str, ...] = (), text_only: bool = False, accept_history: bool = False
 ) -> AgentInput | None:
     """A v1.0 ``SendMessageRequest`` as the agent's turn, or ``None`` if malformed.
 
@@ -185,7 +185,7 @@ def _build_v1_input(
     message = params.get("message")
     if not isinstance(message, dict) or not isinstance(message.get("parts"), list):
         return None
-    parts = _parts_in(message["parts"], accepted)
+    parts = _parts_in(message["parts"], accepted, text_only=text_only)
     metadata = params.get("metadata")
     metadata = dict(metadata) if isinstance(metadata, dict) else {}
     raw_history = metadata.pop(HISTORY_METADATA_KEY, None)
@@ -561,7 +561,9 @@ def create_app(
     through a ``FileResolver``; ``serve`` never fetches one. An agent
     with no declared types still takes a picture the platform puts on a
     customer conversation's turn (``image/webp`` by a ``genfleet-file:``
-    reference), and no other file; the card does not list it. An agent's
+    reference), and no other file; the card does not list it. Pass ``[]``
+    here for text only (on the agent itself ``[]`` is the same as nothing
+    declared). An agent's
     file results (``AgentOutput.parts``) go out as file parts of the
     ``result`` artifact.
 
@@ -573,6 +575,8 @@ def create_app(
     platform's A2A server); a larger one is refused before it is parsed.
     """
     accepted = _accepted_types(agent, accepted_input_types)
+    # An app that says ``[]`` asked for text; one that says nothing did not.
+    text_only = accepted_input_types is not None and not accepted
     produced = _output_types(agent, output_types)
     if public_url is not None:
         parts = urlsplit(public_url)
@@ -627,7 +631,9 @@ def create_app(
             return _jsonrpc_error(req_id, _VERSION_NOT_SUPPORTED, "Supported A2A versions: 1.0.")
         if method in ("SendMessage", "SendStreamingMessage"):
             try:
-                v1_input = _build_v1_input(params, accepted=accepted, accept_history=accept_history)
+                v1_input = _build_v1_input(
+                    params, accepted=accepted, text_only=text_only, accept_history=accept_history
+                )
             except _PartError as exc:
                 return _jsonrpc_error(req_id, exc.code, exc.message, exc.data)
             if v1_input is None:
@@ -664,7 +670,7 @@ def create_app(
             raw_parts = msg.get("parts", [])
             raw_parts = raw_parts if isinstance(raw_parts, list) else []
             try:
-                v0_parts = _parts_in(raw_parts, accepted)
+                v0_parts = _parts_in(raw_parts, accepted, text_only=text_only)
             except _PartError as exc:
                 return _jsonrpc_error(req_id, exc.code, exc.message, exc.data)
             message_text = " ".join(p.text for p in v0_parts if isinstance(p, TextPart))
