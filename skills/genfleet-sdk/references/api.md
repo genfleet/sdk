@@ -177,7 +177,7 @@ class AgentInput(BaseModel):
 - `parts` - The whole turn: text and files. See [Parts and files](#parts-and-files).
 - `history` - Previous turns. With memory configured, persisted history is loaded and used when this is empty; a non-empty caller `history` takes precedence.
 - `tool_schemas` - Caller-supplied tool schemas (for `AgentProtocol` implementations). `Agent` manages its own tools.
-- `metadata` - Free-form. Keys the SDK reads: `session_id` (memory key), `genfleet.memory` (`"off"` skips memory for the turn), `genfleet.caller` (hosted turns: `{role, id, name, channel, private, legacy_tools}`, `name` untrusted; read with `caller_of(metadata)`), `genfleet.tool_audiences` (the platform's per-tool audiences, `tool_audiences_of(metadata)`), `genfleet.history` (prior turns; only honoured by `serve(accept_history=True)`, and removed before the agent sees metadata).
+- `metadata` - Free-form. Keys the SDK reads: `session_id` (memory key), `genfleet.memory` (`"off"` skips memory for the turn), `genfleet.caller` (hosted turns: `{role, id, name, channel, private, legacy_tools}`, `name` untrusted; read with `caller_of(metadata)`), `genfleet.tool_audiences` (the platform's per-tool audiences, `tool_audiences_of(metadata)`), `genfleet.model_vision` (`MODEL_VISION_METADATA_KEY`: the platform's model for the agent takes images; read only when `vision` is left out and the platform's model client is in use), `genfleet.history` (prior turns; only honoured by `serve(accept_history=True)`, and removed before the agent sees metadata).
 
 ### AgentOutput
 
@@ -262,7 +262,7 @@ agent = Agent(role="...", model={"model": "openai/gpt-4o-mini", "api_key": "..."
 turn = AgentInput(message="Summarise this", parts=[part])
 ```
 
-Model handling: with `"vision": True`, or when the platform says the turn's model takes images (`metadata["genfleet.model_vision"]`), PNG, JPEG, GIF and WebP images up to 5 MiB whose bytes match the declared type are sent as images (at most `max_images_per_turn`, `max_image_bytes_per_turn` in total, a repeated image once). Everything else is described to the model in one line (kind, name, type, size); file bytes never enter the prompt or memory. When a call with images fails with the error code `unsupported_capability` before any of the answer arrived, it is repeated once with the images described.
+Model handling: with `"vision": True`, PNG, JPEG, GIF and WebP images up to 5 MiB whose bytes match the declared type are sent as images (at most `max_images_per_turn`, `max_image_bytes_per_turn` in total, a repeated image once). Everything else is described to the model in one line (kind, name, type, size); file bytes never enter the prompt or memory. When a call with images fails with the error code `unsupported_capability` before any of the answer arrived, it is repeated once with the images described. `"vision": False` never sends images. With `vision` left out, `metadata["genfleet.model_vision"]` decides, but only when model calls go through the model client installed on the platform; for a direct provider or an explicit `model_client`, set `vision`.
 
 ---
 

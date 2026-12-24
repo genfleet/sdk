@@ -116,7 +116,9 @@ accepts = ["application/pdf", "image/*"]
 
 Each entry is a MIME type, `type/*`, or `*/*` (a bare `*` means `*/*`).
 Entries are lowercased and duplicates dropped; at most 20. Leave it out, or
-write `[]`, and the agent reads text only. A workspace can let the agent read
+write `[]` (the same thing), and it declares no file types: a turn then brings
+it text, and no file except a picture the platform itself may put on it (see
+[Files and media parts](media.md)). A workspace can let the agent read
 the files its customers send only when this lists at least one type, and only
 files of these types are kept for it. It is read from the manifest, so declare
 the same types to `Agent(accepts=...)` in your code, which decides what a turn
