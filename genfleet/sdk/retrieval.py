@@ -143,7 +143,7 @@ _DEFAULT_K = 5
 #: Longer than the platform's own limit for one search, so its answer arrives first.
 _TIMEOUT_S = 15.0
 #: Above the largest answer: 20 passages of 4,000 characters, and where each was found.
-_MAX_ANSWER_BYTES = 1024 * 1024
+_MAX_ANSWER_BYTES = 2 * 1024 * 1024
 _MAX_TURN_REF = 256
 _MAX_MESSAGE_CHARS = 500
 

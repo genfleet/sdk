@@ -3,7 +3,7 @@ title: Agent Skill
 description: Install the genfleet-sdk skill so your coding agent understands current SDK patterns.
 ---
 
-Install the `genfleet-sdk` skill so your coding agent understands `Agent()`, `AgentProtocol`, `@tool`, `ToolContext`, `agent.toml`, views, triggers, connectors, hand-offs, knowledge, sheets, and A2A serving:
+Install the `genfleet-sdk` skill so your coding agent understands `Agent()`, `AgentProtocol`, `@tool`, `ToolContext`, `agent.toml`, views, triggers, connectors, hand-offs, knowledge, document search, sheets, and A2A serving:
 
 ```bash
 npx skills add genfleet/sdk
