@@ -75,7 +75,8 @@ takes images (`metadata["genfleet.model_vision"]` is `True`):
 If the model turns out not to take images (the call fails with the error code
 `unsupported_capability` before any of the answer arrived), `Agent` repeats the
 call once with the images described instead, and leaves them out for the rest of
-the turn. A `ModelClient` of your own signals this with `code`, or `error.code`, on the exception it raises.
+the turn. A `ModelClient` of your own signals this with `code`, or `error.code`,
+on the exception it raises.
 
 ## Reading file references (`FileResolver` & `PlatformFileResolver`)
 
