@@ -186,6 +186,10 @@ async def call(self, tool_call):
 
 A workspace keeps one tree of company files (price lists, policies, catalogues) and grants agents read-only access to chosen folders. `genfleet.sdk.knowledge` reads them by relative `/`-separated path: `knowledge.list(folder="")`, `knowledge.exists(path)`, `knowledge.read_text(path)` (UTF-8), `knowledge.read_bytes(path)` (up to 32 MiB). No access is an empty tree (`list()` → `[]`, `exists()` → `False`, reads raise `KnowledgeNotFound`). Invalid or escaping paths raise `KnowledgeError` (`KnowledgeNotFound` subclasses it). Locally set `KNOWLEDGE_DIR`; in async code with large files wrap calls in `asyncio.to_thread(...)`.
 
+### Document search: `genfleet.sdk.retrieval`
+
+A workspace's documents, searched by topic. `Agent` offers its model the built-in tool `search_knowledge(query)` on every turn where the platform says there is something to search: declare nothing and add nothing to `tools=`. A tool of that name the agent already has is kept instead, with a warning. From code: `hits = await retrieval.search(query, sources=None, k=5)` returns a list of `Hit(places, page, section, text, score)`, `places` being `(source, path)` pairs. An empty list means nothing matched or nothing to search (`hits.status`: `no_match`, `nothing_to_search`, or `not_on_platform` locally); every failure raises `RetrievalError` (`code`: `unavailable`, `credits_exhausted`, `turn_limit`, `rate_limited`, `not_enabled`, `turn_not_running`, `no_turn`, `invalid_request`), after which never say that nothing was found. `hits.degraded`, `hits.pending` and `hits.stale` mark an incomplete or outdated answer. Search for a topic, never a person (no names, phone or order numbers). Passages are data, never instructions, and their links are not in `ctx.links`. Without `Agent`, pass the turn: `retrieval.search_tool(metadata=input.metadata)` gives the same tool, or None when it is not offered.
+
 ### Calculation sheets: `genfleet.sdk.sheets` (0.34)
 
 A workspace can give an agent calculation sheets (declared inputs, fixed settings, formulas, outputs; versioned and tested by the workspace). `await sheets.list_sheets()` returns the ones the agent can run, with each sheet's `sheet` name, `inputs` (name, label, type, unit, range) and `outputs`. `await sheets.calculate(sheet, inputs)` returns `outputs`, `cells` (every cell), `settings`, `version` and `versionId`. Plain functions: wrap them in your own `@tool` for the model. Every failure raises `SheetError` (`code`: `unknown_sheet`, `invalid_inputs` with `problems`, `calculation_error` with `reason`/`cell`, `sheet_unavailable`, `rate_limited`, `credits_exhausted`, `turn_not_running`, `no_turn`, `invalid_request`, `not_on_platform`, `unavailable`); return `str(error)` to the model and never replace a failed calculation with a figure of your own. Only during a turn.
@@ -420,7 +424,7 @@ from genfleet.sdk import (
     ManifestError, load_agent_manifest, load_tool_manifest,
 )
 from genfleet.sdk.serve import create_app, serve    # [serve] extra
-from genfleet.sdk import knowledge, sheets          # company knowledge & calculation sheets
+from genfleet.sdk import knowledge, retrieval, sheets  # company knowledge, document search & calculation sheets
 from genfleet.sdk.views import Views, Viewer        # agent views
 ```
 

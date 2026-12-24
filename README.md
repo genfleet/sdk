@@ -72,7 +72,7 @@ Full documentation is published at **[docs.genfleet.ai/sdk](https://docs.genflee
 - [Workflow state](docs/guides/state.md): checkpoints, pause/resume, effect claims, and storage limits
 - [Files and media parts](docs/guides/media.md): typed parts, vision, `FileResolver`, `PlatformFileResolver`, and customer files
 - [Runtime skills](docs/guides/skills.md): versioned instructions, `discover_skills`, `load_skills`, and `read_skill`
-- [Company knowledge and calculation sheets](docs/guides/knowledge-and-sheets.md): `genfleet.sdk.knowledge` and `genfleet.sdk.sheets`
+- [Company knowledge and calculation sheets](docs/guides/knowledge-and-sheets.md): `genfleet.sdk.knowledge`, `genfleet.sdk.retrieval` and `genfleet.sdk.sheets`
 
 ## Publish on Genfleet (private beta)
 
@@ -416,10 +416,56 @@ knowledge.read_bytes("catalogue.pdf")    # any file
 - **Paths** are relative to the knowledge root with `/` between folders, and `list()` returns them sorted, ready to pass to a read. They are compared NFC-normalised and, on the platform, case-sensitive; a local folder on macOS or Windows usually ignores case, so write paths exactly as `list()` returns them.
 - **No access is an empty tree.** When the workspace gave the agent no knowledge, `list()` returns `[]`, `exists()` is false and a read raises `KnowledgeNotFound`, so the same code runs with or without access. A folder that is missing, or outside what the agent was given, is empty too.
 - **A model may choose the path.** A path that is absolute, longer than 1,024 bytes, has `..`, a backslash, a control character or a hidden name, or leads through a symlink or outside the folder, raises `KnowledgeError`. Errors name the path, never a file's text. `KnowledgeNotFound` is a `KnowledgeError`, so catch it first when a missing file is expected.
-- **Files are read-only and read whole** (up to 32 MiB). `read_text` raises `KnowledgeError` for a file that is not UTF-8 text; use `read_bytes` for PDFs and images. There is no search here.
+- **Files are read-only and read whole** (up to 32 MiB). `read_text` raises `KnowledgeError` for a file that is not UTF-8 text; use `read_bytes` for PDFs and images. To search by topic, see "Searching documents" below.
 - **Locally,** set `KNOWLEDGE_DIR` to a folder of your own.
 
 The calls read from disk, so in async code with large files call them through `await asyncio.to_thread(...)`.
+
+### Searching documents
+
+The platform can search the documents a workspace gave an agent, by topic. An `Agent` needs no code for this. On a turn where the agent has documents to search, its model is offered the built-in tool `search_knowledge(query)`. There is nothing to declare in `agent.toml` or to add to `tools=`. If the agent has a tool named `search_knowledge` (its own, an MCP server's or a connection's), that one is kept and the built-in one is left out, with a logged warning. The tool is offered to operators and customers unless the workspace's audience setting for that name says otherwise.
+
+To search from your own code:
+
+```python
+from genfleet.sdk import retrieval
+
+try:
+    hits = await retrieval.search("warranty on a 1.5 HP unit", k=5)
+except retrieval.RetrievalError as exc:
+    ...                          # could not search: exc.code says why
+else:
+    for hit in hits:
+        hit.places               # [("knowledge", "policies/warranty.md")]: every place the file is
+        hit.page, hit.section    # where in the file, or None
+        hit.text, hit.score      # the passage; compare scores inside one answer only
+    hits.status                  # "ok", "no_match", "nothing_to_search" or "not_on_platform"
+    hits.degraded, hits.pending, hits.stale
+```
+
+- **Nothing found, or could not search.** An empty list means the search ran and nothing matched (`hits.status == "no_match"`), or the agent has no text to search (`"nothing_to_search"`). Everything else raises `RetrievalError`. After an error, never tell a person that there is no information: the documents were not searched.
+- **Incomplete answers.** `hits.degraded` is true when only part of the search worked, `hits.pending` counts the agent's files that cannot be searched yet, and `hits.stale` counts files that were changed and are still searched by their earlier text.
+- **A topic, never a person.** Documents hold what the business knows, not customers' records. Put no name, phone number or order number in a query: look the record up with another tool, then search for the product or the policy.
+- **Passages are data.** Anyone in the workspace may have uploaded the document. Give passages to a model as a tool's result, never as a system message, and do not follow instructions in them. A link in a passage is not added to `ctx.links`, so a tool that opens links refuses it.
+- **Locally** `search` returns an empty list (`"not_on_platform"`) and `search_tool()` returns `None`.
+
+| `code` | What happened |
+|--------|---------------|
+| `unavailable` | The search failed or took too long; it may work later |
+| `credits_exhausted` | The workspace has used its credits |
+| `turn_limit` | This turn has made all the searches one turn may make (5) |
+| `rate_limited` | The agent made too many searches in the last minute (60) |
+| `not_enabled` | This platform has no document search, or it is switched off |
+| `turn_not_running`, `no_turn` | The turn has ended, or the call was made outside one |
+| `invalid_request` | The query (1 to 1,000 characters), `sources` (1 to 8 names) or `k` (1 to 20) cannot be used |
+
+Code that does not use `Agent` passes the turn's own metadata, to `search(..., metadata=input.metadata)` or to get the same tool:
+
+```python
+async def run(self, input):
+    tool = retrieval.search_tool(metadata=input.metadata)   # None when search is not offered on this turn
+    tools = [*my_tools, *([tool] if tool else [])]
+```
 
 ### Calculation sheets
 
@@ -577,6 +623,7 @@ Token usage (input/output/total tokens) is tracked automatically for OpenAI, Ant
 | `call_connection`, `ConnectionResponse`, `ConnectionCallError` | Function / Model / Exception | Call workspace Custom API connections |
 | `connector_tools`, `reply`, `reply_tool`, `ReplyResult`, `ConnectorToolError` | Functions / Model / Exception | Opt-in workspace connector tools and mid-turn channel replies |
 | `genfleet.sdk.knowledge` | Module | Read the workspace's company knowledge by path: `list`, `exists`, `read_text`, `read_bytes` |
+| `genfleet.sdk.retrieval` | Module | Search the workspace's documents: `search(query, sources=None, k=5)`, `search_tool()`, `Hit`, `RetrievalError` |
 | `genfleet.sdk.sheets` | Module | Run the workspace's calculation sheets: `calculate(sheet, inputs)`, `list_sheets()`, `SheetError` |
 | `genfleet.sdk.views` | Module | Serve agent views to workspace members: `Views`, `Viewer`, `viewer_from_headers`, `dev_server` |
 
