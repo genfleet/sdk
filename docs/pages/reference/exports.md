@@ -29,6 +29,7 @@ from genfleet.sdk import (
     FilePart,
     MediaPart,
     MAX_INLINE_BYTES,
+    MODEL_VISION_METADATA_KEY,
     part_for,
     UnsupportedInput,
     FileResolver,

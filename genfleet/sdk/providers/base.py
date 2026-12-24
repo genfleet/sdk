@@ -15,6 +15,13 @@ class Provider(Protocol):
     ) -> AsyncIterator[AgentOutput]: ...
 
 
+class DirectProvider:
+    """Base of the adapters that call a model provider with the agent's own key.
+
+    What the platform says about a turn's model does not describe theirs.
+    """
+
+
 def split_data_url(url: str) -> tuple[str, str]:
     """``data:<mime>;base64,<data>`` as ``(mime, base64 data)``.
 

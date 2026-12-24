@@ -34,6 +34,13 @@ serve(agent, name="invoices")
 - **Refusals**: over A2A, a file of an undeclared type is refused with
   `ContentTypeNotSupported` (`-32005`). Direct `Agent.run` raises
   `UnsupportedInput`.
+- **Pictures from a conversation**: an agent that declares nothing still takes
+  a picture the platform puts on a customer conversation's turn: `image/webp`
+  with a `genfleet-file:` reference. An inline image, or one at any other
+  `uri`, is refused. An agent that declares types takes only those, so list
+  `image/webp` or `image/*` to get these pictures too. `Agent(accepts=[])` is
+  the same as leaving it out; `serve(accepted_input_types=[])` makes the app
+  text-only.
 - **Returning files**: return media parts in `AgentOutput.parts` and declare
   their types with an `output_types` attribute or `serve(output_types=...)`.
 
@@ -55,7 +62,12 @@ pdf = part_for("application/pdf", uri="genfleet-file:abc123", name="invoice.pdf"
 
 ## Vision and non-image files
 
-When `ModelConfig["vision"]` is `True`:
+`ModelConfig["vision"]` says whether the model takes images: `True` sends them,
+`False` never does. Left out, the platform's word on the turn decides
+(`metadata["genfleet.model_vision"]`), but only when the agent's model calls go
+through the model client installed on the platform. For a direct provider
+(`openai/…`, `anthropic/…`, `gemini/…`, `openrouter/…`) or a client you pass as
+`model_client=`, set `vision` yourself. When images are sent:
 
 - `Agent` sends PNG, JPEG, GIF, and WebP images (up to 5 MiB each) to the model
   as images, within `max_images_per_turn` (default `8`) and
@@ -65,6 +77,12 @@ When `ModelConfig["vision"]` is `True`:
 - Every other file (and any image over the limits or unreadable) is described
   to the model in one line (kind, name, type, size); its bytes never enter the
   prompt or conversation memory.
+
+If a call with images fails with the error code `unsupported_capability` before
+any of the answer arrived, `Agent` repeats it once with the images described
+instead, and leaves them out for the rest of the turn. Any other error ends the
+turn, including a direct provider's own error about images. A `ModelClient` of
+your own signals this with `code`, or `error.code`, on the exception it raises.
 
 ## Reading file references (`FileResolver` & `PlatformFileResolver`)
 

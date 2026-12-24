@@ -126,6 +126,50 @@ def accepts(mime_type: str, patterns: Iterable[str]) -> bool:
     return any(mime_matches(mime_type, p) for p in patterns)
 
 
+#: The scheme of a file reference the platform issues (``genfleet-file:<id>``).
+PLATFORM_FILE_SCHEME = "genfleet-file:"
+
+#: The types of the media the platform puts on a customer conversation's turn:
+#: a picture or sticker the customer sent, which it converts to WebP. An agent
+#: that declares no file types takes these, by platform reference only.
+CONVERSATION_MEDIA_TYPES = frozenset({"image/webp"})
+
+
+def _is_conversation_media(part: _MediaPart) -> bool:
+    """Whether ``part`` is conversation media by platform reference.
+
+    A part that also carries inline ``data`` is not: ``read_part`` would use
+    those bytes, which the platform did not issue.
+    """
+    return (
+        part.mime_type in CONVERSATION_MEDIA_TYPES
+        and part.data is None
+        and part.uri is not None
+        and part.uri.startswith(PLATFORM_FILE_SCHEME)
+    )
+
+
+def refused_types(parts: Iterable[Any], accepted: Iterable[str], *, text_only: bool = False) -> list[str]:
+    """The MIME types among ``parts`` an agent does not take, sorted; empty when it takes them all.
+
+    ``accepted`` is what the agent declared. One that declared types takes
+    those and nothing else. One that declared none takes text, and the
+    pictures the platform puts on a conversation's turn
+    (``CONVERSATION_MEDIA_TYPES`` by a ``genfleet-file:`` reference): an
+    inline image, or one at any other ``uri``, is still refused. With
+    ``text_only`` an empty ``accepted`` takes text alone.
+
+    ``serve`` and ``Agent.run`` decide with this. A server of your own in
+    front of an ``Agent`` should too, so that it refuses no more than the
+    agent does.
+    """
+    declared = tuple(accepted)
+    return sorted({
+        p.mime_type for p in media_of(parts)
+        if not (accepts(p.mime_type, declared) if declared else not text_only and _is_conversation_media(p))
+    })
+
+
 class UnsupportedInput(ValueError):
     """A turn carries a file of a type the agent does not accept."""
 
@@ -264,12 +308,14 @@ def media_of(parts: Iterable[Any]) -> list[MediaPart]:
 
 
 __all__ = [
+    "CONVERSATION_MEDIA_TYPES",
     "DEFAULT_MIME_TYPE",
     "MAX_INLINE_BYTES",
     "AudioPart",
     "FilePart",
     "ImagePart",
     "MediaPart",
+    "PLATFORM_FILE_SCHEME",
     "Part",
     "TextPart",
     "UnsupportedInput",
@@ -281,6 +327,7 @@ __all__ = [
     "mime_patterns",
     "normalize_mime_type",
     "part_for",
+    "refused_types",
     "safe_name",
     "text_of",
 ]

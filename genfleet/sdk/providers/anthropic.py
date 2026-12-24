@@ -4,7 +4,7 @@ import logging
 from typing import AsyncIterator
 
 from ..schemas import AgentOutput, ModelConfig, TokenUsage, ToolCall, ToolSchema
-from .base import split_data_url
+from .base import DirectProvider, split_data_url
 
 log = logging.getLogger("genfleet.sdk.providers.anthropic")
 
@@ -88,7 +88,7 @@ def _user_content(content: str | list[dict]) -> str | list[dict]:
     return blocks
 
 
-class AnthropicProvider:
+class AnthropicProvider(DirectProvider):
     def __init__(self, config: ModelConfig) -> None:
         try:
             import anthropic as _anthropic

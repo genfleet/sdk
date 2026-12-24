@@ -6,7 +6,7 @@ import logging
 from typing import AsyncIterator
 
 from ..schemas import AgentOutput, ModelConfig, TokenUsage, ToolCall, ToolSchema
-from .base import split_data_url
+from .base import DirectProvider, split_data_url
 
 log = logging.getLogger("genfleet.sdk.providers.gemini")
 
@@ -117,7 +117,7 @@ def _gemini_part(block: dict) -> dict:
     return {"text": block.get("text", "")}
 
 
-class GeminiProvider:
+class GeminiProvider(DirectProvider):
     def __init__(self, config: ModelConfig) -> None:
         try:
             from google import genai

@@ -256,8 +256,8 @@ agent = Agent(
 )
 ```
 
-- Text is always accepted; files are refused unless declared via `accepts=`. Over A2A a refused type is error `-32005`; `Agent.run` raises `UnsupportedInput`.
-- `"vision": True` sends PNG, JPEG, GIF and WebP images (up to 5 MiB each, within `max_images_per_turn` / `max_image_bytes_per_turn`) to the model as images. Any other file is described to the model in one line; its bytes never go into the prompt or memory.
+- Text is always accepted; files are refused unless declared via `accepts=`. One exception: an agent that declares nothing takes a picture the platform puts on a customer conversation's turn (`image/webp` with a `genfleet-file:` reference). Over A2A a refused type is error `-32005`; `Agent.run` raises `UnsupportedInput`.
+- `"vision": True` (or, with `vision` left out and the platform's model client in use, the platform saying the turn's model takes images) sends PNG, JPEG, GIF and WebP images (up to 5 MiB each, within `max_images_per_turn` / `max_image_bytes_per_turn`) to the model as images. Any other file is described to the model in one line; its bytes never go into the prompt or memory.
 - Bytes are inline (`data`, at most `MAX_INLINE_BYTES` = 1 MiB) or by reference (`uri`). A reference is read through a `FileResolver` (`Agent(files=...)`, `read_part`); the SDK never fetches a URL itself. On the platform, `Agent` automatically selects `PlatformFileResolver` (`genfleet-file:` references) when configured; `InMemoryFileResolver` is for tests. During a customer turn on the platform, `genfleet.sdk.platform_files.customer_files()` lists files that customer sent (`CustomerFile(uri, name, mime_type, size, received_at)`) and `read_customer_file(uri, max_bytes=...)` reads one.
 - Return files from your own agent in `AgentOutput.parts`; declare their types with an `output_types` attribute or `serve(output_types=...)`.
 
@@ -351,7 +351,7 @@ kind = "code"                    # "declarative" | "code" | "native_sdk" (defaul
 description = "Answers order questions"
 entry = "agent:build_agent"      # module:factory (default)
 model_choice = true              # the code reads its model id from AGENT_MODEL (default false)
-accepts = ["application/pdf", "image/*"]  # file types it reads from customers (default [], text only)
+accepts = ["application/pdf", "image/*"]  # file types it reads from customers (default []: none declared)
 
 [tools]
 "@acme/jira" = "*"               # slug = version spec; push pins version and digest

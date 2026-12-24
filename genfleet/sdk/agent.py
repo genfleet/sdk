@@ -19,11 +19,22 @@ from .state_store import StateStore, state_for
 #: ``AgentInput.metadata`` key the platform sets per turn: ``"off"`` means the
 #: Agent neither loads nor writes its session memory for that turn.
 MEMORY_METADATA_KEY = "genfleet.memory"
+
+#: ``AgentInput.metadata`` key the platform sets per turn: ``True`` when the
+#: platform's model for this agent takes images. ``Agent`` reads it only when
+#: its code leaves ``vision`` unset and its model calls go through the model
+#: client installed on the platform. The platform removes a caller's own
+#: value. Under a ``serve`` you host yourself request metadata passes through,
+#: so there a caller can set it: it only decides whether an image the turn was
+#: already allowed to carry is sent as an image or described, never what is
+#: admitted.
+MODEL_VISION_METADATA_KEY = "genfleet.model_vision"
 from .memory.base import AppendableMemory, Memory, WindowedMemory
 from .memory.window import load_recent, recent_turns
 from . import turn as _turn
-from .models import ModelClient, discover_model_client
+from .models import ModelClient, discover_model_client, is_unsupported_capability
 from .providers import provider_for
+from .providers.base import DirectProvider
 from .schemas import (
     TOOL_EVENT_KEY,
     AgentInput,
@@ -69,8 +80,7 @@ from .confirmations import (
 )
 from .files import FileAccessError, FileResolver, read_part
 from .platform_files import PlatformFileResolver
-from .parts import ImagePart, UnsupportedInput, looks_like, media_of, mime_patterns
-from .parts import accepts as _accepts
+from .parts import ImagePart, UnsupportedInput, looks_like, media_of, mime_patterns, refused_types
 from .connector_calls import ConnectorTool
 from .tool_turn import ToolTurn, links_in
 from .tool_turn import _current as _tool_turn_var
@@ -396,7 +406,7 @@ class Agent:
         self._max_history_turns = max_history_turns
         # The file types this agent takes besides text (`serve` advertises
         # and enforces them). Images go to the model as images when the model
-        # config says ``vision``; every other file is described, never sent.
+        # takes them (`_takes_images`); every other file is described.
         # A `serve(accepted_input_types=…)` override doesn't change this: it
         # rides on each turn it admits (`AgentInput._served_input_types`).
         self.accepted_input_types: tuple[str, ...] = mime_patterns(accepts)
@@ -411,6 +421,10 @@ class Agent:
         self._model_config = model
 
         self._provider: ModelClient = _model_client_for(model, model_client)
+        # Whether what the platform says about the turn's model describes the
+        # one called here: only for an installed client. Not for a direct
+        # provider, nor for a client the code passed, whose model is unknown.
+        self._on_platform_model = model_client is None and not isinstance(self._provider, DirectProvider)
         self._memory: Memory | None = memory_for(memory)
         self._state: StateStore | None = state_for(state)
         self._auditor: Auditor | None = audit_for(audit)
@@ -458,7 +472,7 @@ class Agent:
         accepted = input._served_input_types
         if accepted is None:
             accepted = self.accepted_input_types
-        refused = [p.mime_type for p in media_of(input.parts) if not _accepts(p.mime_type, accepted)]
+        refused = refused_types(input.parts, accepted)
         if refused:
             raise UnsupportedInput(refused, accepted)
 
@@ -518,6 +532,8 @@ class Agent:
                 messages.append(self._message_to_dict(msg))
             turn_text, user_content = await self._user_content(input)
             messages.append({"role": "user", "content": user_content})
+            user_index = len(messages) - 1
+            images_sent = not isinstance(user_content, str)
 
             # The tools this caller may use: by each tool's
             # audience, the platform's per-tool setting first. A tool left out
@@ -614,31 +630,62 @@ class Agent:
                 # Any other reply streams as it comes.
                 holding: bool | None = None
                 held: list[AgentOutput] = []
+                answered = False
 
                 # The model client reads this turn's metadata through
                 # `current_turn()`, set only while it runs (never across a yield).
-                async for chunk in _turn.within(
-                    input.metadata, self._provider.complete(messages + new_messages, tool_schemas)
-                ):
-                    if chunk.token_usage:
-                        last_token_usage = chunk.token_usage
-                    if chunk.tool_calls:
-                        tool_calls_batch.extend(chunk.tool_calls)
-                    elif chunk.content:
-                        response_content_parts.append(chunk.content)
-                        # ``done`` describes the turn, not a provider chunk: the
-                        # loop may still have a tool round to run, and a consumer
-                        # stops reading at the first ``done`` it sees. Only the
-                        # yield at the bottom of the loop ends the turn.
-                        held.append(chunk.model_copy(update={"done": False}) if chunk.done else chunk)
-                        if holding is None and "".join(response_content_parts).strip():
-                            holding = could_be_tool_call_text("".join(response_content_parts))
-                        if holding is False:
-                            for out in held:
-                                yield out
-                            held.clear()
-                    if chunk.done:
-                        break
+                try:
+                    async for chunk in _turn.within(
+                        input.metadata, self._provider.complete(messages + new_messages, tool_schemas)
+                    ):
+                        answered = True
+                        if chunk.token_usage:
+                            last_token_usage = chunk.token_usage
+                        if chunk.tool_calls:
+                            tool_calls_batch.extend(chunk.tool_calls)
+                        elif chunk.content:
+                            response_content_parts.append(chunk.content)
+                            # ``done`` describes the turn, not a provider chunk: the
+                            # loop may still have a tool round to run, and a consumer
+                            # stops reading at the first ``done`` it sees. Only the
+                            # yield at the bottom of the loop ends the turn.
+                            held.append(chunk.model_copy(update={"done": False}) if chunk.done else chunk)
+                            if holding is None and "".join(response_content_parts).strip():
+                                holding = could_be_tool_call_text("".join(response_content_parts))
+                            if holding is False:
+                                for out in held:
+                                    yield out
+                                held.clear()
+                        if chunk.done:
+                            break
+                except Exception as exc:
+                    # The model does not take images after all: ask again with
+                    # them described. Only before any of the answer arrived, so
+                    # nothing is streamed or run twice. The images stay out for
+                    # the rest of the turn, so this happens at most once.
+                    if not images_sent or answered or not is_unsupported_capability(exc):
+                        raise
+                    log.warning("the model does not take this turn's images; asking again without them")
+                    if auditor:
+                        # Closes this call's `llm.request`; the repeat opens its own.
+                        await auditor.emit(
+                            "llm.response",
+                            invocation_id=invocation_id,
+                            session_id=session_id,
+                            data={
+                                "content": None,
+                                "tool_calls": None,
+                                "token_usage": None,
+                                "error_type": type(exc).__name__,
+                                "message": auditor.truncate(str(exc)),
+                            },
+                            latency_ms=(time.monotonic() - llm_start) * 1000,
+                            status="error",
+                        )
+                    images_sent = False
+                    turn_text = _described(input)
+                    messages[user_index] = {"role": "user", "content": turn_text}
+                    continue
 
                 if not tool_calls_batch and holding:
                     written = tool_calls_in_text("".join(response_content_parts), offered)
@@ -889,14 +936,26 @@ class Agent:
         else:
             await self._memory.save(session_id, list(history) + turn)
 
+    def _takes_images(self, metadata: dict[str, Any]) -> bool:
+        """Whether this turn's images go to the model as images.
+
+        ``vision`` in the model config decides when it is set, either way.
+        Left unset, the platform's ``MODEL_VISION_METADATA_KEY`` on the turn
+        does (exactly ``True``), when it describes the model this agent calls.
+        """
+        configured = self._model_config.get("vision")
+        if configured is not None:
+            return bool(configured)
+        return self._on_platform_model and metadata.get(MODEL_VISION_METADATA_KEY) is True
+
     async def _user_content(self, input: AgentInput) -> tuple[str, str | list[dict]]:
         """The turn as text (files described), and the user message for the model.
 
         Without files both are ``input.message``. Each file adds a line that
         names it (``describe``): kind, name, type and size, never its bytes.
-        With ``vision`` in the model config, an image of a common type is
-        also sent as image content (OpenAI ``image_url`` form, a data URL;
-        each provider converts it), within the turn's limits: at most
+        When the model takes images (`_takes_images`), an image of a common
+        type is also sent as image content (OpenAI ``image_url`` form, a data
+        URL; each provider converts it), within the turn's limits: at most
         ``max_images_per_turn`` read attempts (sent or failed, so also at most
         that many resolver calls) and ``max_image_bytes_per_turn`` bytes in
         all, each at most ``MAX_MODEL_IMAGE_BYTES``. A repeated image (the
@@ -915,7 +974,7 @@ class Agent:
         outcomes: dict[str, str | None] = {}
         attempts = 0
         budget = self._max_image_bytes_per_turn
-        vision = bool(self._model_config.get("vision"))
+        vision = self._takes_images(input.metadata)
         for part in media:
             # Only images a vision model takes are read; every other file
             # is described without touching the resolver.
@@ -1246,6 +1305,12 @@ async def _invoke_mcp_tool(config: MCPConfig, name: str, arguments: dict) -> tup
         await session.initialize()
         result = await session.call_tool(name, arguments)
         return str(result.content), not result.isError
+
+
+def _described(input: AgentInput) -> str:
+    """The turn as text with every file described: what a model that takes no images gets."""
+    lines = [input.message] if input.message else []
+    return "\n".join([*lines, *(part.describe() for part in media_of(input.parts))])
 
 
 def _optional_str(value: Any) -> str | None:

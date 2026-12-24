@@ -5,6 +5,7 @@ import logging
 from typing import AsyncIterator
 
 from ..schemas import AgentOutput, ModelConfig, TokenUsage, ToolCall, ToolSchema
+from .base import DirectProvider
 
 log = logging.getLogger("genfleet.sdk.providers.openai")
 
@@ -40,7 +41,7 @@ def _sanitize_messages(messages: list[dict]) -> list[dict]:
     return cleaned
 
 
-class OpenAIProvider:
+class OpenAIProvider(DirectProvider):
     """Covers OpenAI and any OpenAI-compatible endpoint (DeepSeek, Groq, Ollama, …)."""
 
     def __init__(self, config: ModelConfig) -> None:
