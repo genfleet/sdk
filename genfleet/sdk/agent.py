@@ -69,8 +69,7 @@ from .confirmations import (
 )
 from .files import FileAccessError, FileResolver, read_part
 from .platform_files import PlatformFileResolver
-from .parts import ImagePart, UnsupportedInput, looks_like, media_of, mime_patterns
-from .parts import accepts as _accepts
+from .parts import ImagePart, UnsupportedInput, looks_like, media_of, mime_patterns, refused_types
 from .connector_calls import ConnectorTool
 from .tool_turn import ToolTurn, links_in
 from .tool_turn import _current as _tool_turn_var
@@ -458,7 +457,7 @@ class Agent:
         accepted = input._served_input_types
         if accepted is None:
             accepted = self.accepted_input_types
-        refused = [p.mime_type for p in media_of(input.parts) if not _accepts(p.mime_type, accepted)]
+        refused = refused_types(input.parts, accepted)
         if refused:
             raise UnsupportedInput(refused, accepted)
 

@@ -46,13 +46,14 @@ from .files import (
     FileTooLarge,
     UnsupportedReference,
 )
+from .parts import PLATFORM_FILE_SCHEME
 from .turn import current_turn
 
 FILES_URL_ENV = "GENFLEET_FILES_URL"
 FILES_TOKEN_ENV = "GENFLEET_FILES_TOKEN"
 
 #: The scheme of a platform file reference.
-SCHEME = "genfleet-file:"
+SCHEME = PLATFORM_FILE_SCHEME
 
 _TIMEOUT_S = 30
 _MAX_REF = 256

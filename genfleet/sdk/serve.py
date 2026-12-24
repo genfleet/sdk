@@ -16,10 +16,10 @@ from .parts import (
     Part,
     TextPart,
     UnsupportedInput,
-    accepts,
     media_of,
     mime_patterns,
     part_for,
+    refused_types,
 )
 from .protocol import AgentProtocol
 from .schemas import TOOL_EVENT_KEY, AgentInput, AgentOutput, Message
@@ -159,7 +159,7 @@ def _part_in(raw: Any) -> Part | None:
 def _parts_in(raw_parts: list[Any], accepted: tuple[str, ...]) -> list[Part]:
     """The request's parts, typed; raises ``_PartError`` for one the agent does not accept."""
     parts = [p for p in (_part_in(raw) for raw in raw_parts) if p is not None]
-    refused = sorted({p.mime_type for p in media_of(parts) if not accepts(p.mime_type, accepted)})
+    refused = refused_types(parts, accepted)
     if refused:
         error = UnsupportedInput(refused, accepted)
         raise _PartError(
@@ -558,7 +558,10 @@ def create_app(
     answered ContentTypeNotSupported (-32005), naming the type and what is
     accepted. Files arrive as ``AgentInput.parts``: inline (``raw``, at most
     ``MAX_INLINE_BYTES``) or by reference (``url``), which the agent reads
-    through a ``FileResolver``; ``serve`` never fetches one. An agent's
+    through a ``FileResolver``; ``serve`` never fetches one. An agent
+    with no declared types still takes a picture the platform puts on a
+    customer conversation's turn (``image/webp`` by a ``genfleet-file:``
+    reference), and no other file; the card does not list it. An agent's
     file results (``AgentOutput.parts``) go out as file parts of the
     ``result`` artifact.
 
