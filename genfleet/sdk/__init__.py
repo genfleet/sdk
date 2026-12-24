@@ -1,4 +1,4 @@
-from .agent import Agent
+from .agent import MODEL_VISION_METADATA_KEY, Agent
 from .audit.schemas import AuditConfig, AuditEvent
 from .caller import (
     CALLER_METADATA_KEY,
@@ -157,6 +157,7 @@ __all__ = [
     "FilePart",
     "MediaPart",
     "MAX_INLINE_BYTES",
+    "MODEL_VISION_METADATA_KEY",
     "part_for",
     "UnsupportedInput",
     "FileResolver",

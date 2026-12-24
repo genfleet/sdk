@@ -7,8 +7,7 @@ import json
 
 import pytest
 
-from genfleet.sdk import Agent, AgentInput, UnsupportedInput, part_for, tool
-from genfleet.sdk.agent import MODEL_VISION_METADATA_KEY
+from genfleet.sdk import MODEL_VISION_METADATA_KEY, Agent, AgentInput, UnsupportedInput, part_for, tool
 from genfleet.sdk.files import FileNotFound
 from genfleet.sdk.models import FakeModelClient, ScriptedModelClient, Step, is_unsupported_capability
 from genfleet.sdk.parts import refused_types
