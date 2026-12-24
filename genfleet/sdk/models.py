@@ -12,6 +12,11 @@ An `Agent` sends its model calls through a `ModelClient`. Which one:
 
 A factory gets the agent's whole `ModelConfig`, including ``options``, which
 the SDK passes through without reading.
+
+A client whose model can't take what it was sent (images, for one) raises an
+exception with ``code`` (its own, or its ``error``'s) set to
+``"unsupported_capability"`` before it yields anything. When the call carried
+images, `Agent` then repeats it once without them.
 """
 
 from __future__ import annotations
@@ -34,6 +39,20 @@ ENTRY_POINT_GROUP = "genfleet.model_clients"
 
 #: What an `Agent` calls to reach a model. The direct providers implement it.
 ModelClient = Provider
+
+#: The error code of a call the model has no capability for.
+UNSUPPORTED_CAPABILITY = "unsupported_capability"
+
+
+def is_unsupported_capability(exc: BaseException) -> bool:
+    """Whether a model call failed because the model can't take what it was sent.
+
+    Read from the error's code only (``exc.code``, or ``exc.error.code``),
+    never from its message.
+    """
+    codes = (getattr(exc, "code", None), getattr(getattr(exc, "error", None), "code", None))
+    return any(isinstance(code, str) and code == UNSUPPORTED_CAPABILITY for code in codes)
+
 
 ModelClientFactory = Callable[[ModelConfig], "ModelClient | None"]
 
@@ -226,5 +245,7 @@ __all__ = [
     "RecordedCall",
     "ScriptedModelClient",
     "Step",
+    "UNSUPPORTED_CAPABILITY",
     "discover_model_client",
+    "is_unsupported_capability",
 ]

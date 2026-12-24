@@ -30,7 +30,7 @@ MODEL_VISION_METADATA_KEY = "genfleet.model_vision"
 from .memory.base import AppendableMemory, Memory, WindowedMemory
 from .memory.window import load_recent, recent_turns
 from . import turn as _turn
-from .models import ModelClient, discover_model_client
+from .models import ModelClient, discover_model_client, is_unsupported_capability
 from .providers import provider_for
 from .schemas import (
     TOOL_EVENT_KEY,
@@ -525,6 +525,8 @@ class Agent:
                 messages.append(self._message_to_dict(msg))
             turn_text, user_content = await self._user_content(input)
             messages.append({"role": "user", "content": user_content})
+            user_index = len(messages) - 1
+            images_sent = not isinstance(user_content, str)
 
             # The tools this caller may use: by each tool's
             # audience, the platform's per-tool setting first. A tool left out
@@ -621,31 +623,46 @@ class Agent:
                 # Any other reply streams as it comes.
                 holding: bool | None = None
                 held: list[AgentOutput] = []
+                answered = False
 
                 # The model client reads this turn's metadata through
                 # `current_turn()`, set only while it runs (never across a yield).
-                async for chunk in _turn.within(
-                    input.metadata, self._provider.complete(messages + new_messages, tool_schemas)
-                ):
-                    if chunk.token_usage:
-                        last_token_usage = chunk.token_usage
-                    if chunk.tool_calls:
-                        tool_calls_batch.extend(chunk.tool_calls)
-                    elif chunk.content:
-                        response_content_parts.append(chunk.content)
-                        # ``done`` describes the turn, not a provider chunk: the
-                        # loop may still have a tool round to run, and a consumer
-                        # stops reading at the first ``done`` it sees. Only the
-                        # yield at the bottom of the loop ends the turn.
-                        held.append(chunk.model_copy(update={"done": False}) if chunk.done else chunk)
-                        if holding is None and "".join(response_content_parts).strip():
-                            holding = could_be_tool_call_text("".join(response_content_parts))
-                        if holding is False:
-                            for out in held:
-                                yield out
-                            held.clear()
-                    if chunk.done:
-                        break
+                try:
+                    async for chunk in _turn.within(
+                        input.metadata, self._provider.complete(messages + new_messages, tool_schemas)
+                    ):
+                        answered = True
+                        if chunk.token_usage:
+                            last_token_usage = chunk.token_usage
+                        if chunk.tool_calls:
+                            tool_calls_batch.extend(chunk.tool_calls)
+                        elif chunk.content:
+                            response_content_parts.append(chunk.content)
+                            # ``done`` describes the turn, not a provider chunk: the
+                            # loop may still have a tool round to run, and a consumer
+                            # stops reading at the first ``done`` it sees. Only the
+                            # yield at the bottom of the loop ends the turn.
+                            held.append(chunk.model_copy(update={"done": False}) if chunk.done else chunk)
+                            if holding is None and "".join(response_content_parts).strip():
+                                holding = could_be_tool_call_text("".join(response_content_parts))
+                            if holding is False:
+                                for out in held:
+                                    yield out
+                                held.clear()
+                        if chunk.done:
+                            break
+                except Exception as exc:
+                    # The model does not take images after all: ask again with
+                    # them described. Only before any of the answer arrived, so
+                    # nothing is streamed or run twice. The images stay out for
+                    # the rest of the turn, so this happens at most once.
+                    if not images_sent or answered or not is_unsupported_capability(exc):
+                        raise
+                    log.warning("the model does not take this turn's images; asking again without them")
+                    images_sent = False
+                    turn_text = _described(input)
+                    messages[user_index] = {"role": "user", "content": turn_text}
+                    continue
 
                 if not tool_calls_batch and holding:
                     written = tool_calls_in_text("".join(response_content_parts), offered)
@@ -1255,6 +1272,12 @@ async def _invoke_mcp_tool(config: MCPConfig, name: str, arguments: dict) -> tup
         await session.initialize()
         result = await session.call_tool(name, arguments)
         return str(result.content), not result.isError
+
+
+def _described(input: AgentInput) -> str:
+    """The turn as text with every file described: what a model that takes no images gets."""
+    lines = [input.message] if input.message else []
+    return "\n".join([*lines, *(part.describe() for part in media_of(input.parts))])
 
 
 def _optional_str(value: Any) -> str | None:
