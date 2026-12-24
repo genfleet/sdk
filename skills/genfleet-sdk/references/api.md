@@ -59,7 +59,7 @@ Implements `AgentProtocol`. Pass directly to `serve()` or `create_app()`. Proper
 - `model_client` - Explicit client for the model calls (`ModelClient` from `genfleet.sdk.models`). Wins over an installed client registered under the `genfleet.model_clients` entry-point group, which wins over the direct provider. For tests use `genfleet.sdk.models.ScriptedModelClient(steps)`: it answers each call with the next scripted step (plain text, or tool calls that drive the agent's tool loop) and records the calls. With an installed client `model` may be a plain id and `api_key` may be omitted.
 - `skills` - `Skill` objects, or repository sources pinned to a 40-character commit (`"owner/repo@<sha>"`). See [Skills](#skills).
 - `state` - A `StateStore`, or `"platform"` for the hosted store. See [Workflow state](#workflow-state).
-- `accepts` - MIME types the agent takes besides text (`"image/*"`, `"application/pdf"`, `"*/*"`). Becomes the agent's `accepted_input_types`, which `serve` advertises and enforces. Default: text only.
+- `accepts` - MIME types the agent takes besides text (`"image/*"`, `"application/pdf"`, `"*/*"`). Becomes the agent's `accepted_input_types`, which `serve` advertises and enforces. Default: text, plus a picture the platform puts on a customer conversation's turn (`image/webp` with a `genfleet-file:` reference).
 - `files` - A `FileResolver` that reads file references. Without one only inline files can be read.
 - `max_images_per_turn`, `max_image_bytes_per_turn` - Limits on the images one turn sends to a vision model. Negative values raise `ValueError`.
 - `max_history_turns` - How many past turns go to the model; `None` (default) sends the whole thread. A turn is a user message plus everything up to the next user message, so the cut never separates a tool call from its result. The history sent always starts on a user message, so a thread with none sends nothing. When the last turns are very long, fewer than N may be sent. Applies to loaded memory and to a caller-supplied `history`. Only what is sent is cut: memory still stores every turn. Anything but an `int` of at least 1 raises `ValueError`.
@@ -262,7 +262,7 @@ agent = Agent(role="...", model={"model": "openai/gpt-4o-mini", "api_key": "..."
 turn = AgentInput(message="Summarise this", parts=[part])
 ```
 
-Model handling: with `"vision": True`, PNG, JPEG, GIF and WebP images up to 5 MiB whose bytes match the declared type are sent as images (at most `max_images_per_turn`, `max_image_bytes_per_turn` in total, a repeated image once). Everything else is described to the model in one line (kind, name, type, size); file bytes never enter the prompt or memory.
+Model handling: with `"vision": True`, or when the platform says the turn's model takes images (`metadata["genfleet.model_vision"]`), PNG, JPEG, GIF and WebP images up to 5 MiB whose bytes match the declared type are sent as images (at most `max_images_per_turn`, `max_image_bytes_per_turn` in total, a repeated image once). Everything else is described to the model in one line (kind, name, type, size); file bytes never enter the prompt or memory. When a call with images fails with the error code `unsupported_capability` before any of the answer arrived, it is repeated once with the images described.
 
 ---
 
