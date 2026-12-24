@@ -677,7 +677,7 @@ class Agent:
                                 "tool_calls": None,
                                 "token_usage": None,
                                 "error_type": type(exc).__name__,
-                                "message": str(exc),
+                                "message": auditor.truncate(str(exc)),
                             },
                             latency_ms=(time.monotonic() - llm_start) * 1000,
                             status="error",
