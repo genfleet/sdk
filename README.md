@@ -423,7 +423,7 @@ The calls read from disk, so in async code with large files call them through `a
 
 ### Searching documents
 
-The platform can search the documents a workspace gave an agent, by topic. An `Agent` needs no code for this. On a turn where the agent has documents to search, its model is offered the built-in tool `search_knowledge(query)`. There is nothing to declare in `agent.toml` or to add to `tools=`. If the agent has a tool named `search_knowledge` (its own, an MCP server's or a connection's), that one is kept and the built-in one is left out, with a logged warning. The tool is offered to operators and customers unless the workspace's audience setting for that name says otherwise.
+The platform can search the documents a workspace gave an agent, by topic. An `Agent` needs no code for this. On a turn where the agent has documents to search, its model is offered the built-in tool `search_knowledge(query)`. There is nothing to declare in `agent.toml` or to add to `tools=`. If the agent has a tool named `search_knowledge` (its own, an MCP server's or a connection's), that one is kept and the built-in one is left out, with a logged warning. The tool is offered to operators and customers unless the workspace's audience setting for that name says otherwise, and its calls wait for approval if the workspace flags that name.
 
 To search from your own code:
 
@@ -436,7 +436,7 @@ except retrieval.RetrievalError as exc:
     ...                          # could not search: exc.code says why
 else:
     for hit in hits:
-        hit.places               # [("knowledge", "policies/warranty.md")]: every place the file is
+        hit.places               # [("knowledge", "policies/warranty.md")]: where the file is
         hit.page, hit.section    # where in the file, or None
         hit.text, hit.score      # the passage; compare scores inside one answer only
     hits.status                  # "ok", "no_match", "nothing_to_search" or "not_on_platform"

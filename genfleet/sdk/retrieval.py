@@ -72,7 +72,8 @@ from ._retrieval_text import (
     answer_text,
     failure_text,
 )
-from .caller import EVERYONE, is_hosted
+from .caller import EVERYONE, caller_of, effective_audiences, is_hosted, may_offer, tool_audiences_of
+from .confirmations import _is_sensitive, _sensitive_flags_of
 from .schemas import ToolCall, ToolSchema
 from .tool import ToolWrapper
 from .turn import current_turn
@@ -159,8 +160,8 @@ class RetrievalError(RuntimeError):
 class Hit:
     """One passage of a document."""
 
-    #: Every place the agent may read the passage's file: ``(source, path)`` pairs.
-    #: The same file can be in two places.
+    #: Where the agent may read the passage's file: ``(source, path)`` pairs. The
+    #: same file can be in several places; the platform names at most 10.
     places: list[tuple[str, str]]
     #: The page or slide, when the file has them.
     page: int | None
@@ -259,7 +260,9 @@ def search_tool(metadata: Mapping[str, Any] | None = None) -> SearchTool | None:
 
     ``metadata`` is the running turn's ``AgentInput.metadata``: the tool then
     searches for that turn, and None comes back when the platform did not
-    offer search on it. Without it (a tool made once, when the agent is
+    offer search on it, when the workspace's audience setting for
+    ``search_knowledge`` leaves this caller out, or when the workspace wants
+    its calls approved (only ``Agent`` can ask for that). Without it (a tool made once, when the agent is
     built) the tool is given whenever the platform has document search, and
     it finds its turn when it is called, which works inside ``Agent`` only.
     Off the platform it is always None.
@@ -271,7 +274,11 @@ def search_tool(metadata: Mapping[str, Any] | None = None) -> SearchTool | None:
         return None
     if metadata is None:
         return SearchTool()
-    return SearchTool(dict(metadata)) if search_offered(metadata) else None
+    turn = dict(metadata)
+    allowed = may_offer(caller_of(turn), effective_audiences(SEARCH_TOOL_NAME, None, EVERYONE, tool_audiences_of(turn)))
+    if not search_offered(turn) or not allowed or _is_sensitive(SEARCH_TOOL_NAME, False, _sensitive_flags_of(turn)):
+        return None
+    return SearchTool(turn)
 
 
 def search_offered(metadata: Mapping[str, Any]) -> bool:

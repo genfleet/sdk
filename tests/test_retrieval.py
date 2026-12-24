@@ -12,19 +12,26 @@ import json
 import logging
 import threading
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import ClassVar
 
 import pytest
 
 from genfleet.sdk import (
+    APPROVED_CALL_KEY,
+    APPROVED_CALL_RESULT_KEY,
+    CONFIRMATION_REQUESTS_KEY,
+    SENSITIVE_TOOLS_KEY,
     Agent,
     AgentInput,
     AgentOutput,
     AuditConfig,
     ToolCall,
     ToolContext,
+    confirmations,
     retrieval,
+    sign_approved_call,
     tool,
 )
 from genfleet.sdk.caller import (
@@ -34,6 +41,7 @@ from genfleet.sdk.caller import (
     TOOL_AUDIENCES_METADATA_KEY,
 )
 from genfleet.sdk.config import ConnectorToolSpec
+from genfleet.sdk.confirmations import _PEER_REFUSAL, APPROVAL_KEY_ENV, PEER_TURN_KEY
 from genfleet.sdk.connector_calls import ConnectorTool
 from genfleet.sdk.retrieval import (
     RETRIEVAL_TOKEN_ENV,
@@ -48,6 +56,7 @@ from genfleet.sdk.retrieval import (
     search_tool,
 )
 from genfleet.sdk.schemas import TOOL_EVENT_KEY, ToolSchema
+from genfleet.sdk.tool import wrap_tool
 from genfleet.sdk.turn import call_within
 
 TURN = {"session_id": "session-1", "turn_id": "turn-1"}
@@ -378,6 +387,66 @@ async def test_customers_get_it_unless_the_workspace_says_otherwise(platform):
     model = _Model()
     await _run(_agent(model), _customer(**{TOOL_AUDIENCES_METADATA_KEY: {SEARCH_TOOL_NAME: ["operator"]}}))
     assert _names(model) == []
+
+
+# --- approval --------------------------------------------------------------------------
+
+FLAGGED = {**OFFERED, SENSITIVE_TOOLS_KEY: {SEARCH_TOOL_NAME: True}}
+
+
+async def _outputs(agent: Agent, metadata: dict) -> list[AgentOutput]:
+    return [out async for out in agent.run(AgentInput(message="hi", metadata=metadata))]
+
+
+async def test_a_flagged_search_waits_for_approval(platform):
+    outputs = await _outputs(_agent(_Model(CALL)), FLAGGED)
+    events = [o.metadata[TOOL_EVENT_KEY] for o in outputs if TOOL_EVENT_KEY in o.metadata]
+    assert events[1]["ok"] is False and events[1]["status"] == "pending"
+    assert outputs[-1].metadata[CONFIRMATION_REQUESTS_KEY] == [{"tool": SEARCH_TOOL_NAME, "arguments": {"query": "warranty"}}]
+    assert platform.calls == []
+
+
+async def test_a_flagged_search_is_refused_on_another_agents_call(platform):
+    outputs = await _outputs(_agent(_Model(CALL)), {**FLAGGED, PEER_TURN_KEY: True})
+    events = [o.metadata[TOOL_EVENT_KEY] for o in outputs if TOOL_EVENT_KEY in o.metadata]
+    assert events[1]["ok"] is False and events[1]["output"] == _PEER_REFUSAL
+    assert not any(CONFIRMATION_REQUESTS_KEY in o.metadata for o in outputs) and platform.calls == []
+
+
+def _approved(monkeypatch) -> dict:
+    monkeypatch.setenv(APPROVAL_KEY_ENV, "key")
+    call = {
+        "confirmation_id": "c-1", "tool": SEARCH_TOOL_NAME, "arguments": {"query": "warranty"}, "args_hash": "a",
+        "expires_at": (datetime.now(UTC) + timedelta(minutes=5)).isoformat(),
+    }
+    monkeypatch.setattr(confirmations, "_RUN", type(confirmations._RUN)())
+    return {**FLAGGED, APPROVED_CALL_KEY: {**call, "signature": sign_approved_call(call, "key")}}
+
+
+async def test_an_approved_search_runs_once(platform, monkeypatch):
+    outputs = await _outputs(_agent(_Model()), _approved(monkeypatch))
+    assert outputs[-1].metadata[APPROVED_CALL_RESULT_KEY] == "ran"
+    assert [body["query"] for _path, body, _auth in platform.calls] == ["warranty"]
+
+
+async def test_an_approved_search_never_runs_the_agents_own_tool_of_another_key(platform, monkeypatch):
+    """The platform knows a manifest tool by its slug: the bare name is not its key."""
+    ran = []
+
+    async def search_knowledge(query: str) -> str:
+        ran.append(query)
+        return "x"
+
+    own = wrap_tool(search_knowledge, slug="acme/finder")
+    outputs = await _outputs(_agent(_Model(), tools=[own]), _approved(monkeypatch))
+    assert outputs[-1].metadata[APPROVED_CALL_RESULT_KEY] == "refused" and ran == [] and platform.calls == []
+
+
+async def test_search_tool_for_other_frameworks_keeps_the_workspaces_settings(platform):
+    assert search_tool(FLAGGED) is None
+    assert search_tool(_customer()) is not None
+    assert search_tool(_customer(**{TOOL_AUDIENCES_METADATA_KEY: {SEARCH_TOOL_NAME: ["operator"]}})) is None
+    assert search_tool(_customer(**{TOOL_AUDIENCES_METADATA_KEY: {SEARCH_TOOL_NAME: "broken"}})) is None
 
 
 @tool(name=SEARCH_TOOL_NAME, description="mine")

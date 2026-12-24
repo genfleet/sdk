@@ -1062,11 +1062,12 @@ class Agent:
         never when the agent has a tool of that name, whoever this turn's
         caller is: a customer must not get another tool under the name of an
         operator-only one. Offered to operators and customers unless the
-        workspace's setting for the name says otherwise.
+        workspace's setting for the name says otherwise. A workspace's
+        approval flag for the name holds its calls (`_sensitive_tools`).
         """
         if not search_offered(metadata):
             return False
-        if SEARCH_TOOL_NAME in self._local_tools or SEARCH_TOOL_NAME in self._mcp_tools:
+        if self._has_own_search():
             if not self._search_shadow_warned:
                 self._search_shadow_warned = True
                 log.warning("the built-in tool %r is not offered: the agent has a tool of that name", SEARCH_TOOL_NAME)
@@ -1084,7 +1085,11 @@ class Agent:
         for name in [*self._local_tools, *self._mcp_tools]:
             if self._key_of(name) == key:
                 return name
-        return None
+        return SEARCH_TOOL_NAME if key == SEARCH_TOOL_NAME and not self._has_own_search() else None
+
+    def _has_own_search(self) -> bool:
+        """Whether a tool of the agent's own has the built-in search's name."""
+        return SEARCH_TOOL_NAME in self._local_tools or SEARCH_TOOL_NAME in self._mcp_tools
 
     def _sensitive_tools(self, flags: dict[str, bool]) -> set[str]:
         """Names of the sensitive tools: the author's marking, plus the platform's ``true`` (add-only)."""
@@ -1096,6 +1101,9 @@ class Agent:
             n for n, spec in self._mcp_tools.items()
             if _is_sensitive(n, n in spec["config"].get("sensitive_tools", []), flags)
         }
+        # The built-in search carries no marking of its own: the platform's flag only.
+        if not self._has_own_search() and _is_sensitive(SEARCH_TOOL_NAME, False, flags):
+            names.add(SEARCH_TOOL_NAME)
         return names
 
     def _holds_own_call(self, name: str) -> bool:
