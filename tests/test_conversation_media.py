@@ -321,7 +321,7 @@ def _direct_agent(provider: str, transport, patch: pytest.MonkeyPatch, vision: b
     ("openrouter", OPENAI_REPLY, "openrouter.ai"),
     ("anthropic", ANTHROPIC_REPLY, "api.anthropic.com"),
     ("gemini", GEMINI_REPLY, "generativelanguage.googleapis.com"),
-])
+], ids=["openai", "openrouter", "anthropic", "gemini"])
 async def test_a_direct_provider_ignores_what_the_turn_says(monkeypatch, provider, reply, host, vision) -> None:
     import httpx
 
