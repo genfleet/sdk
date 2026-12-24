@@ -19,6 +19,14 @@ from .state_store import StateStore, state_for
 #: ``AgentInput.metadata`` key the platform sets per turn: ``"off"`` means the
 #: Agent neither loads nor writes its session memory for that turn.
 MEMORY_METADATA_KEY = "genfleet.memory"
+
+#: ``AgentInput.metadata`` key the platform sets per turn: ``True`` when the
+#: model this turn runs on takes images. The platform removes a caller's own
+#: value. Under a ``serve`` you host yourself request metadata passes through,
+#: so there a caller can set it: it only decides whether an image the turn was
+#: already allowed to carry is sent as an image or described, never what is
+#: admitted.
+MODEL_VISION_METADATA_KEY = "genfleet.model_vision"
 from .memory.base import AppendableMemory, Memory, WindowedMemory
 from .memory.window import load_recent, recent_turns
 from . import turn as _turn
@@ -893,8 +901,9 @@ class Agent:
 
         Without files both are ``input.message``. Each file adds a line that
         names it (``describe``): kind, name, type and size, never its bytes.
-        With ``vision`` in the model config, an image of a common type is
-        also sent as image content (OpenAI ``image_url`` form, a data URL;
+        When the model takes images (``vision`` in the model config, or the
+        platform's ``MODEL_VISION_METADATA_KEY`` on the turn), an image of a
+        common type is also sent as image content (OpenAI ``image_url`` form, a data URL;
         each provider converts it), within the turn's limits: at most
         ``max_images_per_turn`` read attempts (sent or failed, so also at most
         that many resolver calls) and ``max_image_bytes_per_turn`` bytes in
@@ -914,7 +923,8 @@ class Agent:
         outcomes: dict[str, str | None] = {}
         attempts = 0
         budget = self._max_image_bytes_per_turn
-        vision = bool(self._model_config.get("vision"))
+        # Exactly ``True``: any other value on the turn says nothing.
+        vision = bool(self._model_config.get("vision")) or input.metadata.get(MODEL_VISION_METADATA_KEY) is True
         for part in media:
             # Only images a vision model takes are read; every other file
             # is described without touching the resolver.
