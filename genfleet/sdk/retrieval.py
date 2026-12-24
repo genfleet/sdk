@@ -72,7 +72,14 @@ from ._retrieval_text import (
     answer_text,
     failure_text,
 )
-from .caller import EVERYONE, caller_of, effective_audiences, is_hosted, may_offer, tool_audiences_of
+from .caller import (
+    EVERYONE,
+    caller_of,
+    effective_audiences,
+    is_hosted,
+    may_offer,
+    tool_audiences_of,
+)
 from .confirmations import _is_sensitive, _sensitive_flags_of
 from .schemas import ToolCall, ToolSchema
 from .tool import ToolWrapper
