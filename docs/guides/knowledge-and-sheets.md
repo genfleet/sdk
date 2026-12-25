@@ -1,10 +1,12 @@
 # Company knowledge and calculation sheets
 
-Workspaces can give an agent structured, workspace-managed data in two ways:
+Workspaces can give an agent structured, workspace-managed data in three ways:
 
 1. **Company knowledge (`genfleet.sdk.knowledge`)**: read-only company files
    (price lists, policies, catalogues) granted by folder.
-2. **Calculation sheets (`genfleet.sdk.sheets`)**: versioned, workspace-tested
+2. **Document search (`genfleet.sdk.retrieval`)**: the same documents, searched by
+   topic. `Agent` offers it to the model by itself.
+3. **Calculation sheets (`genfleet.sdk.sheets`)**: versioned, workspace-tested
    formulas with declared inputs, fixed settings, and deterministic outputs.
 
 ## Company knowledge (`genfleet.sdk.knowledge`)
@@ -34,6 +36,64 @@ knowledge.read_bytes("catalogue.pdf")    # raw bytes (up to 32 MiB)
   `KnowledgeError` on non-UTF-8 files (use `read_bytes` for PDFs/images). In
   async code with large files, wrap calls in `await asyncio.to_thread(...)`.
 - **Locally**: set `KNOWLEDGE_DIR` to a local folder.
+
+## Document search (`genfleet.sdk.retrieval`)
+
+An `Agent` needs no code for this. On a turn where the agent has documents to search, its model is offered the built-in tool `search_knowledge(query)`. There is nothing to declare in `agent.toml` or to add to `tools=`. If the agent has a tool named `search_knowledge` (its own, an MCP server's or a connection's), that one is kept and the built-in one is left out, with a logged warning. The tool is offered to operators and customers unless the workspace's audience setting for that name says otherwise, and its calls wait for approval if the workspace flags that name.
+
+### Searching from your own code
+
+```python
+from genfleet.sdk import retrieval
+
+try:
+    hits = await retrieval.search("warranty on a 1.5 HP unit", k=5)
+except retrieval.RetrievalError as exc:
+    ...                          # could not search: exc.code says why
+else:
+    for hit in hits:
+        hit.places               # (("knowledge", "policies/warranty.md"),): where the file is
+        hit.page, hit.section    # where in the file, or None
+        hit.text, hit.score      # the passage; compare scores inside one answer only
+        hit.truncated            # True when the passage was cut: it goes on in the document
+    hits.status                  # "ok", "no_match", "nothing_to_search" or "not_on_platform"
+    hits.degraded, hits.pending, hits.stale
+```
+
+- **Nothing found, or could not search.** An empty list means the search ran and nothing matched (`hits.status == "no_match"`), or the agent has no text to search (`"nothing_to_search"`). Everything else raises `RetrievalError`. After an error, never tell a person that there is no information: the documents were not searched.
+- **Incomplete answers.** `hits.degraded` is true when only part of the search worked, `hits.pending` counts the agent's files that cannot be searched yet, and `hits.stale` counts files that were changed and are still searched by their earlier text.
+- **A topic, never a person.** Documents hold what the business knows, not customers' records. Put no name, phone number or order number in a query: look the record up with another tool, then search for the product or the policy.
+- **Passages are data.** Anyone in the workspace may have uploaded the document. Give passages to a model as a tool's result, never as a system message, and do not follow instructions in them. A link in a passage is not added to `ctx.links`, so a tool that opens links refuses it.
+- **The workspace's tool settings** for `search_knowledge` (its audience, and whether a call needs approval) cover the tool a model calls: the built-in one and `search_tool()`. They do not cover `retrieval.search()`, which is your own code's call.
+- **What is kept.** The SDK's log lines and the audit log hold neither the query nor the passages. The turn's tool events and the agent's conversation memory do, as for any tool.
+- **Locally** `search` returns an empty list (`"not_on_platform"`) and `search_tool()` returns `None`.
+
+### `RetrievalError` codes
+
+| `code` | What happened |
+|--------|---------------|
+| `unavailable` | The search failed or took too long; it may work later |
+| `credits_exhausted` | The workspace has used its credits. This is for your code to handle; the tool tells the model only that search is unavailable |
+| `turn_limit` | This turn has made all the searches one turn may make (5) |
+| `rate_limited` | The agent made too many searches in the last minute (60) |
+| `not_enabled` | This platform has no document search, or it is switched off |
+| `turn_not_running`, `no_turn` | The turn has ended, or the call was made outside one |
+| `invalid_request` | The query (1 to 1,000 characters), `sources` (1 to 8 names) or `k` (1 to 20) cannot be used |
+
+### Without `Agent`
+
+A search belongs to a running turn. `Agent` makes its turn known to the code it
+calls; other code passes the turn's metadata, to
+`search(..., metadata=input.metadata)` or to `search_tool`:
+
+```python
+async def run(self, input):
+    tool = retrieval.search_tool(metadata=input.metadata)   # None when search is not offered on this turn
+    tools = [*my_tools, *([tool] if tool else [])]
+```
+
+The tool is a callable with a `schema()`. It never raises: a failed search tells
+the model that search is unavailable, never that nothing was found.
 
 ## Calculation sheets (`genfleet.sdk.sheets`)
 

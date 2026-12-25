@@ -82,6 +82,7 @@ from .files import FileAccessError, FileResolver, read_part
 from .platform_files import PlatformFileResolver
 from .parts import ImagePart, UnsupportedInput, looks_like, media_of, mime_patterns, refused_types
 from .connector_calls import ConnectorTool
+from .retrieval import SEARCH_TOOL_NAME, SearchTool, _tool_answer, search_offered
 from .tool_turn import ToolTurn, links_in
 from .tool_turn import _current as _tool_turn_var
 from ._text_calls import could_be_tool_call_text, tool_calls_in_text
@@ -93,6 +94,8 @@ from .storage_limit import StorageLimitExceeded
 log = logging.getLogger("genfleet.sdk.agent")
 SKILL_TOOL_NAME = "read_skill"
 SKILL_MEMORY_MARKER = "[skill body omitted; call read_skill again to use it]"
+#: What the audit log has instead of a document search's query and passages.
+NOT_RECORDED = "[not recorded]"
 
 #: What one turn may take in memory, in the bytes its text takes in the request:
 #: its tool results together, and its other messages together. A turn is saved
@@ -213,6 +216,8 @@ def _local_tools_of(
     unwrapped: list[tuple[str, ToolProtocol]] = []
     for entry in entries:
         tool, name = _as_tool(entry)
+        if isinstance(tool, SearchTool):
+            continue  # `Agent` offers the built-in search itself, turn by turn
         if not isinstance(tool, ToolWrapper):
             unwrapped.append((name, tool))
             continue
@@ -374,6 +379,12 @@ class Agent:
     a user message and everything up to the next one, so a tool call is never
     sent without its result. Memory still stores every turn; ``None`` (the
     default) sends the whole thread.
+
+    On the platform, when the workspace gave the agent documents to search,
+    the model is also offered the built-in tool ``search_knowledge``
+    (`genfleet.sdk.retrieval`). A tool of yours with that name, an MCP
+    server's or a connection's is kept and the built-in one is left out,
+    with a logged warning.
     """
 
     def __init__(
@@ -437,6 +448,11 @@ class Agent:
         # Functions become ToolWrappers, ToolProtocol objects are held as is,
         # and on a name collision a function wins (`_local_tools_of`).
         self._local_tools = _local_tools_of(tools or [], skills_configured=bool(self._skills))
+
+        # The platform's document search, offered on the turns the platform
+        # says so (`_offers_search`).
+        self._search_tool = SearchTool()
+        self._search_shadow_warned = False
 
         # MCP tool registry — populated on first run()
         self._mcp_tools: dict[str, Any] = {}
@@ -559,6 +575,9 @@ class Agent:
                     },
                 ))
                 offered.add(SKILL_TOOL_NAME)
+            if self._offers_search(input.metadata, caller, audience_overrides):
+                tool_schemas.append(self._search_tool.schema())
+                offered.add(SEARCH_TOOL_NAME)
 
             # Sensitive tools wait for an approver; an
             # approved call (signed by the engine) runs first, exactly once.
@@ -583,7 +602,11 @@ class Agent:
                 messages[0]["content"] += "\n\n" + _APPROVAL_UNVERIFIED_NOTE
             elif approved:
                 name = self._tool_by_key(approved.tool)
-                if name is None or name not in offered:
+                # The built-in search, approved while the platform's word that
+                # there is something to search is missing: it runs, and says
+                # itself when it can't. The audience still holds.
+                runnable = offered | {name} if name == SEARCH_TOOL_NAME and self._search_allowed(caller, audience_overrides) else offered
+                if name is None or name not in runnable:
                     approved_result = "refused"
                     messages[0]["content"] += "\n\n" + _APPROVAL_UNAVAILABLE_NOTE
                 else:
@@ -596,7 +619,7 @@ class Agent:
                     # Only the tool's own exception is contained: one from the
                     # audit sink after the tool ran must not report "failed".
                     result, ok = await self._audited_dispatch(
-                        tc, offered, input, invocation_id, session_id, contain_tool_errors=True, tool_turn=tool_turn,
+                        tc, runnable, input, invocation_id, session_id, contain_tool_errors=True, tool_turn=tool_turn,
                         call_scope=_CallScope(arguments=arguments, peer_turn=peer_turn, approved=approved),
                     )
                     approved_result = "ran" if ok else "failed"
@@ -713,7 +736,7 @@ class Agent:
                         data={
                             "content": auditor.truncate(response_text) if response_text else None,
                             "tool_calls": [
-                                {"name": tc.name, "arguments": tc.arguments}
+                                {"name": tc.name, "arguments": self._audited_arguments(tc)}
                                 for tc in tool_calls_batch
                             ] if tool_calls_batch else None,
                             "token_usage": last_token_usage.model_dump() if last_token_usage else None,
@@ -1036,6 +1059,31 @@ class Agent:
         }
         return names
 
+    def _offers_search(
+        self, metadata: dict[str, Any], caller: Caller | None, overrides: dict[str, frozenset[Audience]]
+    ) -> bool:
+        """Whether this turn's model gets the built-in ``search_knowledge``.
+
+        Only when the platform says the agent has documents to search, and
+        never when the agent has a tool of that name, whoever this turn's
+        caller is: a customer must not get another tool under the name of an
+        operator-only one. Offered to operators and customers unless the
+        workspace's setting for the name says otherwise. A workspace's
+        approval flag for the name holds its calls (`_sensitive_tools`).
+        """
+        if not search_offered(metadata):
+            return False
+        if self._has_own_search():
+            if not self._search_shadow_warned:
+                self._search_shadow_warned = True
+                log.warning("the built-in tool %r is not offered: the agent has a tool of that name", SEARCH_TOOL_NAME)
+            return False
+        return self._search_allowed(caller, overrides)
+
+    def _search_allowed(self, caller: Caller | None, overrides: dict[str, frozenset[Audience]]) -> bool:
+        """Whether the built-in search is there for this caller: no tool of the agent's own has its name, and the audience fits."""
+        return not self._has_own_search() and may_offer(caller, effective_audiences(SEARCH_TOOL_NAME, None, EVERYONE, overrides))
+
     def _key_of(self, name: str) -> str:
         """The platform's key for a tool: a manifest tool's slug key, else its name."""
         tool = self._local_tools.get(name)
@@ -1047,7 +1095,11 @@ class Agent:
         for name in [*self._local_tools, *self._mcp_tools]:
             if self._key_of(name) == key:
                 return name
-        return None
+        return SEARCH_TOOL_NAME if key == SEARCH_TOOL_NAME and not self._has_own_search() else None
+
+    def _has_own_search(self) -> bool:
+        """Whether a tool of the agent's own has the built-in search's name."""
+        return SEARCH_TOOL_NAME in self._local_tools or SEARCH_TOOL_NAME in self._mcp_tools
 
     def _sensitive_tools(self, flags: dict[str, bool]) -> set[str]:
         """Names of the sensitive tools: the author's marking, plus the platform's ``true`` (add-only)."""
@@ -1059,6 +1111,9 @@ class Agent:
             n for n, spec in self._mcp_tools.items()
             if _is_sensitive(n, n in spec["config"].get("sensitive_tools", []), flags)
         }
+        # The built-in search carries no marking of its own: the platform's flag only.
+        if not self._has_own_search() and _is_sensitive(SEARCH_TOOL_NAME, False, flags):
+            names.add(SEARCH_TOOL_NAME)
         return names
 
     def _holds_own_call(self, name: str) -> bool:
@@ -1099,7 +1154,7 @@ class Agent:
                 "tool.call",
                 invocation_id=invocation_id,
                 session_id=session_id,
-                data={"tool_name": tc.name, "arguments": auditor.truncate(str(tc.arguments))},
+                data={"tool_name": tc.name, "arguments": auditor.truncate(str(self._audited_arguments(tc)))},
             )
         tool_start = time.monotonic()
         # The call's links and usage (`tool_turn`), visible only while it runs.
@@ -1138,7 +1193,7 @@ class Agent:
                 session_id=session_id,
                 data={
                     "tool_name": tc.name,
-                    "result": auditor.truncate(self._public_tool_result(tc.name, result, ok)),
+                    "result": auditor.truncate(self._audited_result(tc.name, result, ok)),
                     **({} if self_held is None else {"self_held": self_held}),
                 },
                 latency_ms=(time.monotonic() - tool_start) * 1000,
@@ -1148,6 +1203,18 @@ class Agent:
     @staticmethod
     def _public_tool_result(name: str, result: str, ok: bool) -> str:
         return SKILL_MEMORY_MARKER if name == SKILL_TOOL_NAME and ok else result
+
+    def _audited_arguments(self, tc: ToolCall) -> dict[str, Any]:
+        """A call's arguments for the audit log: the built-in search's query is left out."""
+        if tc.name == SEARCH_TOOL_NAME and not self._has_own_search():
+            return {"query": NOT_RECORDED}
+        return tc.arguments
+
+    def _audited_result(self, name: str, result: str, ok: bool) -> str:
+        """A result for the audit log: the built-in search's passages are left out, a failure is kept."""
+        if name == SEARCH_TOOL_NAME and ok and not self._has_own_search():
+            return NOT_RECORDED
+        return self._public_tool_result(name, result, ok)
 
     def _read_skill(self, tc: ToolCall, allowed_skills: set[str] | None) -> tuple[str, bool]:
         name = tc.arguments.get("name")
@@ -1181,6 +1248,10 @@ class Agent:
             return await local.call(tc), True
         if tc.name in self._mcp_tools:
             return await self._call_mcp_tool(tc)
+        if tc.name == SEARCH_TOOL_NAME:
+            # Offered, held and approved here: the tool's own check of the
+            # settings is for code that has no `Agent` to do it.
+            return await _tool_answer(tc.arguments)
         return f"Error: tool '{tc.name}' not found", False
 
     async def _init_mcp(self) -> None:
