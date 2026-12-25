@@ -47,7 +47,18 @@ knows, not customers' records: put no name, phone number or order number in a
 query.
 
 The platform decides what the agent may search; a call never names a
-workspace or an agent. The SDK logs neither the query nor the hits.
+workspace or an agent.
+
+**What is kept of a search.** The SDK's log lines hold neither the query nor
+the hits, and an ``Agent``'s audit log records that ``search_knowledge`` ran
+and whether it worked, without either. As for any tool, the call and its
+result are in the tool events of the turn and in the agent's conversation
+memory. What your own code does with ``search`` is up to it.
+
+**The workspace's tool settings** for ``search_knowledge`` (who it is offered
+to, whether a call needs approval) are about the tool a model calls. They
+cover ``Agent``'s built-in tool and :func:`search_tool`. They do not cover
+:func:`search`: that is a call your own code makes, not the model.
 """
 
 from __future__ import annotations
@@ -85,28 +96,12 @@ from .schemas import ToolCall, ToolSchema
 from .tool import ToolWrapper
 from .turn import current_turn
 
-__all__ = [
-    "LOCAL_CODES",
-    "MAX_K",
-    "MAX_QUERY_CHARS",
-    "MAX_SOURCES",
-    "REFUSAL_CODES",
-    "RETRIEVAL_TOKEN_ENV",
-    "RETRIEVAL_URL_ENV",
-    "SEARCH_METADATA_KEY",
-    "SEARCH_TOOL_DESCRIPTION",
-    "SEARCH_TOOL_NAME",
-    "SEARCH_TOOL_PARAMETERS",
-    "Hit",
-    "Hits",
-    "RetrievalError",
-    "SearchTool",
-    "answer_text",
-    "failure_text",
-    "search",
-    "search_offered",
-    "search_tool",
-]
+__all__ = ["Hit", "Hits", "RetrievalError", "search", "search_tool"]
+
+# Not in `__all__`, and not to be renamed: the platform's own runtime imports
+# `SEARCH_TOOL_NAME`, `SEARCH_TOOL_DESCRIPTION`, `SEARCH_TOOL_PARAMETERS`,
+# `answer_text` and `failure_text` from this module, so that every agent's
+# model reads the same tool.
 
 RETRIEVAL_URL_ENV = "GENFLEET_RETRIEVAL_URL"
 RETRIEVAL_TOKEN_ENV = "GENFLEET_RETRIEVAL_TOKEN"
@@ -151,16 +146,16 @@ _MAX_MESSAGE_CHARS = 500
 class RetrievalError(RuntimeError):
     """A search that did not run or did not finish. It says nothing about what the documents hold.
 
-    ``code`` is one of :data:`REFUSAL_CODES` or :data:`LOCAL_CODES`. ``status``
-    is the HTTP status, 0 when nothing was sent or nothing answered.
+    ``code`` is one of :data:`REFUSAL_CODES` or :data:`LOCAL_CODES`.
+    ``http_status`` is the HTTP status, 0 when nothing was sent or nothing answered.
     ``str(error)`` is ``"<code>: <message>"``.
     """
 
-    def __init__(self, code: str, message: str, *, status: int = 0) -> None:
+    def __init__(self, code: str, message: str, *, http_status: int = 0) -> None:
         super().__init__(f"{code}: {message}")
         self.code = code
         self.message = message
-        self.status = status
+        self.http_status = http_status
 
 
 @dataclass(frozen=True)
@@ -169,7 +164,7 @@ class Hit:
 
     #: Where the agent may read the passage's file: ``(source, path)`` pairs. The
     #: same file can be in several places; the platform names at most 10.
-    places: list[tuple[str, str]]
+    places: tuple[tuple[str, str], ...]
     #: The page or slide, when the file has them.
     page: int | None
     #: The heading the passage is under, when there is one.
@@ -178,7 +173,7 @@ class Hit:
     text: str
     #: Higher is better. Compare it inside one answer only.
     score: float
-    #: Whether ``text`` was cut.
+    #: Whether ``text`` was cut: the passage goes on in the document.
     truncated: bool = False
 
 
@@ -212,6 +207,9 @@ async def search(
     Empty when nothing matched, when there is nothing to search, and off the
     platform. Raises :class:`RetrievalError` for everything else: see the
     module docs for how to tell them apart.
+
+    This is your code's own call. The workspace's settings for the tool
+    ``search_knowledge`` (audience, approval) do not apply to it.
     """
     fields = _fields(query, sources, k)
     if not _configured():
@@ -222,7 +220,7 @@ async def search(
     return Hits(
         (
             Hit(
-                places=[(p["source"], p["path"]) for p in hit["places"]], page=hit["page"], section=hit["section"],
+                places=tuple((p["source"], p["path"]) for p in hit["places"]), page=hit["page"], section=hit["section"],
                 text=hit["text"], score=hit["score"], truncated=hit["truncated"],
             )
             for hit in answer.get("hits", ())
@@ -235,7 +233,8 @@ class SearchTool(ToolWrapper):
     """The built-in ``search_knowledge(query)``: :func:`search`, answered as text a model reads.
 
     It never raises. A failed search says that search is unavailable, never
-    that nothing was found, and is reported as a failed tool call.
+    that nothing was found, and is reported as a failed tool call. A turn on
+    which the workspace's settings leave the tool out gets that same answer.
     """
 
     def __init__(self, metadata: Mapping[str, Any] | None = None) -> None:
@@ -253,26 +252,48 @@ class SearchTool(ToolWrapper):
         return await self._answer(tool_call.arguments)
 
     async def _answer(self, arguments: Mapping[str, Any]) -> tuple[str, bool]:
-        try:
-            fields = _fields(arguments.get("query"), None, _DEFAULT_K)
-            if not _configured():
-                raise RetrievalError("not_enabled", "there is no document search here")
-            return answer_text(await _ask(fields, self._metadata)), True
-        except RetrievalError as exc:
-            return failure_text(exc.code), False
+        if not _settings_allow(current_turn() if self._metadata is None else self._metadata):
+            return failure_text("not_enabled"), False
+        return await _tool_answer(arguments, self._metadata)
+
+
+async def _tool_answer(arguments: Mapping[str, Any], metadata: Mapping[str, Any] | None = None) -> tuple[str, bool]:
+    """One call of the tool, once it is known that it may run: the model's text, and whether the search ran."""
+    try:
+        fields = _fields(arguments.get("query"), None, _DEFAULT_K)
+        if not _configured():
+            raise RetrievalError("not_enabled", "there is no document search here")
+        return answer_text(await _ask(fields, metadata)), True
+    except RetrievalError as exc:
+        return failure_text(exc.code), False
+
+
+def _settings_allow(turn: Mapping[str, Any]) -> bool:
+    """Whether the workspace's settings let a tool outside ``Agent`` run on this turn.
+
+    The caller is in the tool's audience, and no call needs approval: only
+    ``Agent`` can ask for one.
+    """
+    metadata = dict(turn)
+    audiences = effective_audiences(SEARCH_TOOL_NAME, None, EVERYONE, tool_audiences_of(metadata))
+    return may_offer(caller_of(metadata), audiences) and not _is_sensitive(
+        SEARCH_TOOL_NAME, False, _sensitive_flags_of(metadata)
+    )
 
 
 def search_tool(metadata: Mapping[str, Any] | None = None) -> SearchTool | None:
     """The built-in tool, for code that does not use ``Agent``; None when there is nothing to offer.
 
     ``metadata`` is the running turn's ``AgentInput.metadata``: the tool then
-    searches for that turn, and None comes back when the platform did not
-    offer search on it, when the workspace's audience setting for
+    searches for that turn. None comes back when the platform did not offer
+    search on it, when the workspace's audience setting for
     ``search_knowledge`` leaves this caller out, or when the workspace wants
-    its calls approved (only ``Agent`` can ask for that). Without it (a tool made once, when the agent is
-    built) the tool is given whenever the platform has document search, and
-    it finds its turn when it is called, which works inside ``Agent`` only.
-    Off the platform it is always None.
+    its calls approved (only ``Agent`` can ask for that).
+
+    Without it, the turn is the one that runs when the tool is called, which
+    works inside ``Agent`` only. The same two settings are then applied on
+    every call: one they do not allow does not search, and the model reads
+    that search is unavailable. Off the platform it is always None.
 
     ``Agent`` offers the tool by itself. One passed to it in ``tools=`` is
     ignored, so shared code may pass it either way.
@@ -281,11 +302,9 @@ def search_tool(metadata: Mapping[str, Any] | None = None) -> SearchTool | None:
         return None
     if metadata is None:
         return SearchTool()
-    turn = dict(metadata)
-    allowed = may_offer(caller_of(turn), effective_audiences(SEARCH_TOOL_NAME, None, EVERYONE, tool_audiences_of(turn)))
-    if not search_offered(turn) or not allowed or _is_sensitive(SEARCH_TOOL_NAME, False, _sensitive_flags_of(turn)):
+    if not search_offered(metadata) or not _settings_allow(metadata):
         return None
-    return SearchTool(turn)
+    return SearchTool(dict(metadata))
 
 
 def search_offered(metadata: Mapping[str, Any]) -> bool:
@@ -301,17 +320,23 @@ def _configured() -> bool:
 
 
 def _fields(query: Any, sources: Any, k: Any) -> dict[str, Any]:
-    if not isinstance(query, str) or not query.strip() or len(query) > MAX_QUERY_CHARS:
+    if not isinstance(query, str) or not query.strip() or _utf16_length(query) > MAX_QUERY_CHARS:
         raise RetrievalError("invalid_request", f"query must be text of 1 to {MAX_QUERY_CHARS} characters")
     if not isinstance(k, int) or isinstance(k, bool) or not 1 <= k <= MAX_K:
         raise RetrievalError("invalid_request", f"k must be a whole number from 1 to {MAX_K}")
     fields: dict[str, Any] = {"query": query, "k": k}
     if sources is not None:
         # A string is a sequence of letters, never what was meant.
-        if isinstance(sources, str) or not all(isinstance(s, str) for s in sources) or not 1 <= len(sources) <= MAX_SOURCES:
+        named = isinstance(sources, Sequence) and not isinstance(sources, (str, bytes)) and 1 <= len(sources) <= MAX_SOURCES
+        if not named or not all(isinstance(s, str) for s in sources):
             raise RetrievalError("invalid_request", f"sources must be a list of 1 to {MAX_SOURCES} source names")
         fields["sources"] = list(sources)
     return fields
+
+
+def _utf16_length(text: str) -> int:
+    """The length as the platform counts it: a character outside the basic plane (an emoji) is two."""
+    return len(text) + sum(ch > "\uffff" for ch in text)
 
 
 async def _ask(fields: dict[str, Any], metadata: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -343,7 +368,7 @@ def _post(url: str, token: str, data: bytes) -> dict[str, Any]:
         raise RetrievalError(UNAVAILABLE, "the platform did not answer") from None
     answer = _answer_of(_parsed(raw)) if status == 200 else None
     if answer is None:
-        raise RetrievalError(UNAVAILABLE, "the platform's answer could not be read", status=status)
+        raise RetrievalError(UNAVAILABLE, "the platform's answer could not be read", http_status=status)
     return answer
 
 
@@ -362,8 +387,8 @@ def _refusal(status: int, raw: bytes) -> RetrievalError:
     code = payload.get("code") if isinstance(payload, dict) else None
     message = payload.get("message") if isinstance(payload, dict) else None
     if status < 400 or not isinstance(code, str) or code not in REFUSAL_CODES or not isinstance(message, str):
-        return RetrievalError(UNAVAILABLE, "the platform could not run the search", status=status)
-    return RetrievalError(code, message[:_MAX_MESSAGE_CHARS], status=status)
+        return RetrievalError(UNAVAILABLE, "the platform could not run the search", http_status=status)
+    return RetrievalError(code, message[:_MAX_MESSAGE_CHARS], http_status=status)
 
 
 def _answer_of(payload: Any) -> dict[str, Any] | None:

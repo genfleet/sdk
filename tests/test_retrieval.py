@@ -98,7 +98,7 @@ def platform(monkeypatch):
     server = HTTPServer(("127.0.0.1", 0), _Platform)
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     monkeypatch.setenv(RETRIEVAL_URL_ENV, f"http://127.0.0.1:{server.server_port}/retrieval")
-    monkeypatch.setenv(RETRIEVAL_TOKEN_ENV, "spawn-token")
+    monkeypatch.setenv(RETRIEVAL_TOKEN_ENV, "token")
     yield _Platform
     server.shutdown()
     server.server_close()
@@ -134,10 +134,10 @@ async def test_search_posts_the_question_and_the_turn_and_returns_hits(platform)
     assert platform.calls == [(
         "/retrieval/search",
         {"query": "warranty", "sources": ["knowledge"], "k": 3, "session_id": "session-1", "turn_id": "turn-1"},
-        "Bearer spawn-token",
+        "Bearer token",
     )]
     assert hits == [Hit(
-        places=[("knowledge", "policies/warranty.md"), ("agent_data", "w.md")], page=2, section="Warranty",
+        places=(("knowledge", "policies/warranty.md"), ("agent_data", "w.md")), page=2, section="Warranty",
         text="The warranty is 3 years.", score=0.82,
     )]
     assert isinstance(hits, list) and hits.status == "ok"
@@ -172,7 +172,7 @@ async def test_what_is_known_about_the_answer_is_kept(platform):
 async def test_a_refusal_raises_with_the_platforms_code(platform, status, code):
     platform.response = (status, {"code": code, "message": "why"})
     error = await _error(search("warranty"))
-    assert (error.code, error.message, error.status, str(error)) == (code, "why", status, f"{code}: why")
+    assert (error.code, error.message, error.http_status, str(error)) == (code, "why", status, f"{code}: why")
 
 
 @pytest.mark.parametrize("response", [
@@ -200,7 +200,9 @@ async def test_a_platform_that_is_down_or_slow_is_unavailable(platform, monkeypa
 @pytest.mark.parametrize("call", [
     {"query": ""}, {"query": "  "}, {"query": "x" * 1001}, {"query": None}, {"query": "x", "k": 0}, {"query": "x", "k": 21},
     {"query": "x", "k": True}, {"query": "x", "sources": "knowledge"}, {"query": "x", "sources": []},
-    {"query": "x", "sources": ["a"] * 9}, {"query": "x", "sources": [1]},
+    {"query": "x", "sources": ["a"] * 9}, {"query": "x", "sources": [1]}, {"query": "x", "sources": 5},
+    {"query": "x", "sources": (s for s in ["a"])}, {"query": "x", "sources": {"a": 1}}, {"query": "x", "sources": b"a"},
+    {"query": "\U0001f600" * 501},
 ])
 async def test_a_call_that_cannot_be_sent_is_refused_here(platform, call):
     assert (await _error(search(**call))).code == "invalid_request"
@@ -449,6 +451,49 @@ async def test_search_tool_for_other_frameworks_keeps_the_workspaces_settings(pl
     assert search_tool(_customer(**{TOOL_AUDIENCES_METADATA_KEY: {SEARCH_TOOL_NAME: "broken"}})) is None
 
 
+@pytest.mark.parametrize("settings", [
+    {SENSITIVE_TOOLS_KEY: {SEARCH_TOOL_NAME: True}},
+    {TOOL_AUDIENCES_METADATA_KEY: {SEARCH_TOOL_NAME: ["operator"]}},
+    {TOOL_AUDIENCES_METADATA_KEY: {SEARCH_TOOL_NAME: "broken"}},
+])
+async def test_a_tool_made_without_a_turn_keeps_the_running_turns_settings(platform, settings):
+    """`search_tool()` made once and called in a turn: the settings are that turn's."""
+    made = search_tool()
+    text = await call_within(_customer(**settings), made(query="warranty"))
+    reported, ok = await call_within(_customer(**settings), made.call_reporting(CALL))
+    assert text == reported and not ok and "Search is unavailable" in text and platform.calls == []
+    assert json.loads(await call_within(_customer(), made(query="warranty")))["status"] == "ok"
+
+
+async def test_search_itself_is_the_authors_call_and_no_tool_setting_covers_it(platform):
+    assert len(await search("warranty", metadata=_customer(**{SENSITIVE_TOOLS_KEY: {SEARCH_TOOL_NAME: True}}))) == 1
+
+
+async def test_an_approved_search_runs_when_the_turn_does_not_offer_one(platform, monkeypatch):
+    metadata = {k: v for k, v in _approved(monkeypatch).items() if k != SEARCH_METADATA_KEY}
+    model = _Model()
+    outputs = await _outputs(_agent(model), metadata)
+    assert outputs[-1].metadata[APPROVED_CALL_RESULT_KEY] == "ran" and len(platform.calls) == 1
+    assert _names(model) == []  # the approved call only: the model is still offered nothing
+
+
+async def test_an_approved_search_that_cannot_run_says_unavailable(local, monkeypatch):
+    metadata = {k: v for k, v in _approved(monkeypatch).items() if k != SEARCH_METADATA_KEY}
+    outputs = await _outputs(_agent(_Model()), metadata)
+    events = [o.metadata[TOOL_EVENT_KEY] for o in outputs if TOOL_EVENT_KEY in o.metadata]
+    assert outputs[-1].metadata[APPROVED_CALL_RESULT_KEY] == "failed" and "Search is unavailable" in events[1]["output"]
+
+
+async def test_an_approved_search_still_keeps_the_audience(platform, monkeypatch):
+    metadata = {**_customer(**{TOOL_AUDIENCES_METADATA_KEY: {SEARCH_TOOL_NAME: ["operator"]}}), **_approved(monkeypatch)}
+    outputs = await _outputs(_agent(_Model()), metadata)
+    assert outputs[-1].metadata[APPROVED_CALL_RESULT_KEY] == "refused" and platform.calls == []
+
+
+def test_the_public_names_are_the_documented_ones():
+    assert retrieval.__all__ == ["Hit", "Hits", "RetrievalError", "search", "search_tool"]
+
+
 @tool(name=SEARCH_TOOL_NAME, description="mine")
 async def _own(query: str) -> str:
     return "my own result"
@@ -553,11 +598,28 @@ async def test_the_sdk_logs_neither_the_question_nor_the_passages(platform, capl
     assert "SENTINEL" not in caplog.text
 
 
-async def test_an_audit_log_records_a_search_as_any_other_tool_call(platform, tmp_path):
-    """An agent that turned auditing on gets the query and a cut result, as for its own tools; nothing more."""
+async def _audit(platform, tmp_path, *, failing: bool = False, **kwargs) -> list[dict]:
+    if failing:
+        platform.response = (500, b"")
     path = tmp_path / "audit.jsonl"
-    agent = _agent(_Model(CALL), audit=AuditConfig(backend="file", file_path=str(path)))
-    await _run(agent, OFFERED)
-    events = [json.loads(line) for line in path.read_text().splitlines()]
-    kinds = {e["event_type"] for e in events if "warranty" in json.dumps(e)}
-    assert kinds <= {"tool.call", "tool.result", "llm.response"}
+    await _run(_agent(_Model(CALL), audit=AuditConfig(backend="file", file_path=str(path)), **kwargs), OFFERED)
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+async def test_the_audit_log_records_a_search_without_its_query_and_passages(platform, tmp_path):
+    events = await _audit(platform, tmp_path)
+    assert "warranty" not in json.dumps(events).lower()
+    by_type = {e["event_type"]: e["data"] for e in events}
+    assert by_type["tool.call"] == {"tool_name": SEARCH_TOOL_NAME, "arguments": "{'query': '[not recorded]'}"}
+    assert by_type["tool.result"]["result"] == "[not recorded]"
+
+
+async def test_the_audit_log_keeps_why_a_search_failed(platform, tmp_path):
+    events = await _audit(platform, tmp_path, failing=True)
+    result = next(e["data"]["result"] for e in events if e["event_type"] == "tool.result")
+    assert "Search is unavailable" in result and '"warranty"' not in json.dumps(events)
+
+
+async def test_the_audit_log_records_the_agents_own_tool_of_that_name_as_any_tool(platform, tmp_path):
+    text = json.dumps(await _audit(platform, tmp_path, tools=[_own]))
+    assert "warranty" in text and "my own result" in text

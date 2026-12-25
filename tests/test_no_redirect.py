@@ -113,7 +113,7 @@ def test_no_sdk_module_opens_a_url_with_the_redirect_following_default():
 async def test_a_document_search_refuses_a_redirect(raw_server, elsewhere, monkeypatch, status):
     _redirect(raw_server, status, elsewhere)
     monkeypatch.setenv(retrieval.RETRIEVAL_URL_ENV, f"http://127.0.0.1:{raw_server.port}/retrieval")
-    monkeypatch.setenv(retrieval.RETRIEVAL_TOKEN_ENV, "spawn-token")
+    monkeypatch.setenv(retrieval.RETRIEVAL_TOKEN_ENV, "token")
     with pytest.raises(retrieval.RetrievalError) as caught:
         await retrieval.search("warranty", metadata={"session_id": "s", "turn_id": "t"})
     assert caught.value.code == "unavailable"
