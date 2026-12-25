@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import importlib
 import json
 from importlib.metadata import EntryPoint
 from types import SimpleNamespace
@@ -289,27 +290,36 @@ ANTHROPIC_REPLY = _sse(
 GEMINI_REPLY = _sse({"candidates": [{"content": {"role": "model", "parts": [{"text": "ok"}]}, "finishReason": "STOP"}]})
 
 
-def _direct_agent(provider: str, transport, patch: pytest.MonkeyPatch, vision: bool | None) -> Agent:
-    """An agent on a real direct adapter whose HTTP goes to ``transport``."""
-    import httpx
+def _http_of(provider: str):
+    """The HTTP library the provider's package uses: a newer `anthropic` is on `httpx2`, and refuses an `httpx` client."""
+    if provider != "anthropic":
+        return pytest.importorskip("httpx")
+    base = pytest.importorskip("anthropic").DefaultAsyncHttpxClient.__mro__[1]
+    return importlib.import_module(base.__module__.partition(".")[0])
+
+
+def _direct_agent(provider: str, answer, patch: pytest.MonkeyPatch, vision: bool | None) -> Agent:
+    """An agent on a real direct adapter whose HTTP requests ``answer`` takes."""
+    http = _http_of(provider)
+    client = http.AsyncClient(transport=http.MockTransport(answer))
 
     names = {"openai": "gpt-4o-mini", "anthropic": "claude-sonnet-4-6", "gemini": "gemini-2.5-flash",
              "openrouter": "google/gemini-2.5-flash"}
     if provider == "anthropic":
         anthropic = pytest.importorskip("anthropic")
         real = anthropic.AsyncAnthropic
-        patch.setattr(anthropic, "AsyncAnthropic", lambda **k: real(**k, max_retries=0, http_client=httpx.AsyncClient(transport=transport)))
+        patch.setattr(anthropic, "AsyncAnthropic", lambda **k: real(**k, max_retries=0, http_client=client))
     elif provider == "gemini":
         genai = pytest.importorskip("google.genai")
         real = genai.Client
-        options = genai.types.HttpOptions(httpx_async_client=httpx.AsyncClient(transport=transport))
+        options = genai.types.HttpOptions(httpx_async_client=client)
         patch.setattr(genai, "Client", lambda **k: real(**k, http_options=options))
     else:
         openai = pytest.importorskip("openai")
         from genfleet.sdk.providers import openai as adapter
 
         patch.setattr(adapter, "AsyncOpenAI", lambda **k: openai.AsyncOpenAI(
-            **k, max_retries=0, http_client=httpx.AsyncClient(transport=transport)))
+            **k, max_retries=0, http_client=client))
     model = {"model": f"{provider}/{names[provider]}", "api_key": "k", **({} if vision is None else {"vision": vision})}
     # The platform's client is installed too, and leaves a provider's model alone.
     return _agent(FakeModelClient([]), model=model)
@@ -323,17 +333,16 @@ def _direct_agent(provider: str, transport, patch: pytest.MonkeyPatch, vision: b
     ("gemini", GEMINI_REPLY, "generativelanguage.googleapis.com"),
 ], ids=["openai", "openrouter", "anthropic", "gemini"])
 async def test_a_direct_provider_ignores_what_the_turn_says(monkeypatch, provider, reply, host, vision) -> None:
-    import httpx
-
+    http = _http_of(provider)
     for name in ("OPENAI_BASE_URL", "ANTHROPIC_BASE_URL", "GOOGLE_GEMINI_BASE_URL", "GOOGLE_GENAI_USE_VERTEXAI"):
         monkeypatch.delenv(name, raising=False)
-    sent: list[httpx.Request] = []
+    sent: list = []
 
-    def answer(request: httpx.Request) -> httpx.Response:
+    def answer(request):
         sent.append(request)
-        return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=reply)
+        return http.Response(200, headers={"content-type": "text/event-stream"}, text=reply)
 
-    outputs = await _outputs(_direct_agent(provider, httpx.MockTransport(answer), monkeypatch, vision), _photo_turn())
+    outputs = await _outputs(_direct_agent(provider, answer, monkeypatch, vision), _photo_turn())
     assert _text(outputs) == "ok"
     assert [r.url.host for r in sent] == [host]
     body = sent[0].content.decode()
@@ -352,7 +361,7 @@ async def test_a_direct_providers_own_image_error_is_not_repeated(monkeypatch) -
         return httpx.Response(400, json={"error": {"message": "no images", "code": "invalid_image"}})
 
     with pytest.raises(Exception, match="no images"):
-        await _outputs(_direct_agent("openai", httpx.MockTransport(refuse), monkeypatch, True), _photo_turn())
+        await _outputs(_direct_agent("openai", refuse, monkeypatch, True), _photo_turn())
     assert len(sent) == 1
 
 
