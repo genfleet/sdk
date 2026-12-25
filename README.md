@@ -455,7 +455,7 @@ else:
 | `code` | What happened |
 |--------|---------------|
 | `unavailable` | The search failed or took too long; it may work later |
-| `credits_exhausted` | The workspace has used its credits |
+| `credits_exhausted` | The workspace has used its credits. This is for your code to handle; the tool tells the model only that search is unavailable |
 | `turn_limit` | This turn has made all the searches one turn may make (5) |
 | `rate_limited` | The agent made too many searches in the last minute (60) |
 | `not_enabled` | This platform has no document search, or it is switched off |

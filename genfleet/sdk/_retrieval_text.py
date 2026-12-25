@@ -53,9 +53,6 @@ _NOT_A_NO = "This does not mean the information does not exist: do not say that 
 
 _FAILURES = {
     "unavailable": f"Search is unavailable right now, so the documents were not searched. {_NOT_A_NO}",
-    "credits_exhausted": (
-        f"Search is unavailable: the workspace has used its credits, so the documents were not searched. {_NOT_A_NO}"
-    ),
     "turn_limit": (
         "Search is unavailable for the rest of this turn: the limit of searches for one turn is reached, so "
         f"this one did not run. Do not search again now; answer from what you already have. {_NOT_A_NO}"
@@ -71,7 +68,12 @@ _FAILURES = {
 
 
 def failure_text(code: str) -> str:
-    """The model's text for a search that did not run or did not finish. Never reads as "nothing found"."""
+    """The model's text for a search that did not run or did not finish. Never reads as "nothing found".
+
+    A code without a text of its own reads as ``unavailable``. That includes
+    ``credits_exhausted``: the model may tell a customer what it reads, and a
+    workspace's credits are not a customer's business.
+    """
     status = code if code in _FAILURES else "unavailable"
     return json.dumps({"status": status, "message": _FAILURES[status]}, ensure_ascii=False)
 

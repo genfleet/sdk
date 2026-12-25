@@ -115,7 +115,7 @@ REFUSAL_CODES: frozenset[str] = frozenset({
     "invalid_request",    # the query, `sources` or `k` cannot be used
     "turn_limit",         # this turn has made all the searches one turn may make
     "rate_limited",       # the agent made too many searches in the last minute
-    "credits_exhausted",  # the workspace has used its credits
+    "credits_exhausted",  # the workspace has used its credits; a model reads "unavailable"
     "not_enabled",        # search is not switched on
     "turn_not_running",   # the turn the call was made in has ended
     "unavailable",        # the search failed or took too long; it may work later

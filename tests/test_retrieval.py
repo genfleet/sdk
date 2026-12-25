@@ -287,6 +287,16 @@ async def test_a_failure_reads_as_unavailable_never_as_nothing_found(platform, r
     assert "SECRET" not in json.dumps(result) and result["status"] not in ("ok", "no_match", "nothing_to_search")
 
 
+async def test_the_model_never_reads_that_the_credits_ran_out(platform):
+    """The tool gives the same text as for `unavailable`; the author's own call still gets the code."""
+    used_up = (402, {"code": "credits_exhausted", "message": "x"})
+    assert await _model_text(used_up) == await _model_text((503, {"code": "unavailable", "message": "x"}))
+    assert "credit" not in json.dumps(await _model_text(used_up)).lower()
+    with pytest.raises(RetrievalError) as caught:
+        await _in_turn(search("warranty"))
+    assert caught.value.code == "credits_exhausted"
+
+
 @pytest.mark.parametrize("arguments", [{}, {"query": 5}, {"query": "x" * 1001}])
 async def test_a_query_the_tool_cannot_use_is_a_failed_call_not_an_exception(platform, arguments):
     text, ok = await _in_turn(SearchTool().call_reporting(ToolCall(id="c", name=SEARCH_TOOL_NAME, arguments=arguments)))
