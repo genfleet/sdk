@@ -148,7 +148,7 @@ from genfleet.sdk import (
 
 - `genfleet.sdk.serve`: `serve`, `create_app` (requires `[serve]` extra)
 - `genfleet.sdk.knowledge`: `list`, `exists`, `read_text`, `read_bytes`, `KnowledgeError`, `KnowledgeNotFound`
-- `genfleet.sdk.retrieval`: `search`, `search_tool`, `search_offered`, `Hit`, `Hits`, `RetrievalError`
+- `genfleet.sdk.retrieval`: `search`, `search_tool`, `Hit`, `Hits`, `RetrievalError`
 - `genfleet.sdk.sheets`: `list_sheets`, `calculate`, `SheetError`
 - `genfleet.sdk.views`: `Views`, `Viewer`, `viewer_from_headers`, `dev_server`, `dev_app`
 - `genfleet.sdk.platform_files`: `PlatformFileResolver`, `CustomerFile`, `customer_files`, `read_customer_file`

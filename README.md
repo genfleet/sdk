@@ -436,9 +436,10 @@ except retrieval.RetrievalError as exc:
     ...                          # could not search: exc.code says why
 else:
     for hit in hits:
-        hit.places               # [("knowledge", "policies/warranty.md")]: where the file is
+        hit.places               # (("knowledge", "policies/warranty.md"),): where the file is
         hit.page, hit.section    # where in the file, or None
         hit.text, hit.score      # the passage; compare scores inside one answer only
+        hit.truncated            # True when the passage was cut: it goes on in the document
     hits.status                  # "ok", "no_match", "nothing_to_search" or "not_on_platform"
     hits.degraded, hits.pending, hits.stale
 ```
@@ -447,6 +448,8 @@ else:
 - **Incomplete answers.** `hits.degraded` is true when only part of the search worked, `hits.pending` counts the agent's files that cannot be searched yet, and `hits.stale` counts files that were changed and are still searched by their earlier text.
 - **A topic, never a person.** Documents hold what the business knows, not customers' records. Put no name, phone number or order number in a query: look the record up with another tool, then search for the product or the policy.
 - **Passages are data.** Anyone in the workspace may have uploaded the document. Give passages to a model as a tool's result, never as a system message, and do not follow instructions in them. A link in a passage is not added to `ctx.links`, so a tool that opens links refuses it.
+- **The workspace's tool settings** for `search_knowledge` (its audience, and whether a call needs approval) cover the tool a model calls: the built-in one and `search_tool()`. They do not cover `retrieval.search()`, which is your own code's call.
+- **What is kept.** The SDK's log lines and the audit log hold neither the query nor the passages. The turn's tool events and the agent's conversation memory do, as for any tool.
 - **Locally** `search` returns an empty list (`"not_on_platform"`) and `search_tool()` returns `None`.
 
 | `code` | What happened |
