@@ -60,6 +60,7 @@ from .files import (
     read_part,
 )
 from .handoffs import HandoffResult, handoff
+from .label import AGENT_LABEL_METADATA_KEY, agent_label
 from .manifest import (
     AcceptSpec,
     AgentManifest,
@@ -174,6 +175,9 @@ __all__ = [
     "caller_of",
     "is_hosted",
     "may_use",
+    # The agent's name in the workspace
+    "AGENT_LABEL_METADATA_KEY",
+    "agent_label",
     # Sensitive tools
     "APPROVAL_KEY_ENV",
     "APPROVED_CALL_KEY",

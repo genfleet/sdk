@@ -70,8 +70,11 @@ Agent(
     max_images_per_turn: int = 8,
     max_image_bytes_per_turn: int = 20 * 1024 * 1024,
     max_history_turns: int | None = None,   # past turns sent to the model
+    use_workspace_name: bool = True,     # tell the model the name the workspace gave the agent
 )
 ```
+
+A workspace can name the agent itself. `Agent` then tells the model that name; pass `use_workspace_name=False` when the `role` already names the agent. In code, `agent_label()` returns it during a turn, or `None`.
 
 `Agent` implements `AgentProtocol`: pass it straight to `serve()` or `create_app()`. Field-level detail for every argument is in `references/api.md`.
 

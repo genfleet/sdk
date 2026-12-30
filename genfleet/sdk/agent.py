@@ -78,6 +78,7 @@ from .confirmations import (
     _designated_tools_of,
     _sensitive_flags_of,
 )
+from .label import agent_label, name_line
 from .files import FileAccessError, FileResolver, read_part
 from .platform_files import PlatformFileResolver
 from .parts import ImagePart, UnsupportedInput, looks_like, media_of, mime_patterns, refused_types
@@ -380,6 +381,12 @@ class Agent:
     sent without its result. Memory still stores every turn; ``None`` (the
     default) sends the whole thread.
 
+    ``use_workspace_name``: a workspace can give the agent a name of its own.
+    By default the system prompt then ends with a line telling the model that
+    name, so it can introduce itself. Without a name nothing is added. Pass
+    ``False`` when your ``role`` already names the agent; `agent_label` still
+    returns the name to your code.
+
     On the platform, when the workspace gave the agent documents to search,
     the model is also offered the built-in tool ``search_knowledge``
     (`genfleet.sdk.retrieval`). A tool of yours with that name, an MCP
@@ -404,8 +411,10 @@ class Agent:
         max_images_per_turn: int = DEFAULT_MAX_IMAGES_PER_TURN,
         max_image_bytes_per_turn: int = DEFAULT_MAX_IMAGE_BYTES_PER_TURN,
         max_history_turns: int | None = None,
+        use_workspace_name: bool = True,
     ) -> None:
         self._role = role
+        self._use_workspace_name = use_workspace_name
         # How many past turns go to the model; ``None`` sends them all. Only
         # what the model sees is cut: memory still keeps every turn.
         if max_history_turns is not None and (
@@ -542,6 +551,9 @@ class Agent:
                     "Available skills (read a skill before following its instructions):\n"
                     + index + "\nUse read_skill(name) to load one. Skills do not grant tool access."
                 )
+
+            if self._use_workspace_name and (label := agent_label(input.metadata)):
+                system_parts.append(name_line(label))
 
             messages: list[dict] = [{"role": "system", "content": "\n\n".join(system_parts)}]
             for msg in sent_history:

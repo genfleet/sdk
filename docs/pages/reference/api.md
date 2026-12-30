@@ -24,8 +24,11 @@ Agent(
     max_images_per_turn: int = 8,
     max_image_bytes_per_turn: int = 20 * 1024 * 1024,
     max_history_turns: int | None = None,
+    use_workspace_name: bool = True,
 )
 ```
+
+`use_workspace_name`: a workspace can give the agent a name of its own. The system prompt then ends with a line telling the model that name. Without one nothing is added. Pass `False` when your `role` already names the agent. `agent_label()` returns the name to your code during a turn, or `None`.
 
 ## `ModelConfig`
 

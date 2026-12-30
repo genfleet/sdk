@@ -47,6 +47,8 @@ from genfleet.sdk import (
     Caller,
     caller_of,
     is_hosted,
+    agent_label,
+    AGENT_LABEL_METADATA_KEY,
     may_offer,
     tool_audiences_of,
     Audience,

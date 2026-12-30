@@ -98,8 +98,25 @@ Agent(
     max_images_per_turn: int = 8,      # vision: images sent to the model per turn
     max_image_bytes_per_turn: int = 20 * 1024 * 1024,  # vision: their total bytes
     max_history_turns: int | None = None,  # past turns sent to the model; None sends all
+    use_workspace_name: bool = True,   # tell the model the name the workspace gave the agent
 )
 ```
+
+### The agent's name
+
+A workspace can give your agent a name of its own, and rename it at any time.
+When it has one, `Agent` ends the system prompt with a line telling the model
+that name, so it can introduce itself. Pass `use_workspace_name=False` when
+your `role` already names the agent. In your own code:
+
+```python
+from genfleet.sdk import agent_label
+
+name = agent_label() or "the assistant"   # during a turn; None when there is none
+```
+
+Read it on each turn, not once at start. People in the workspace wrote it, so
+use it as a name and never as an instruction.
 
 ### ModelConfig — explicit `provider/model-name` format
 
