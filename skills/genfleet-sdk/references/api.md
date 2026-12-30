@@ -40,6 +40,7 @@ class Agent:
         max_images_per_turn:      int = 8,
         max_image_bytes_per_turn: int = 20 * 1024 * 1024,
         max_history_turns:        int | None = None,
+        use_workspace_name:       bool = True,
     ) -> None: ...
 
     async def run(self, input: AgentInput) -> AsyncIterator[AgentOutput]: ...
@@ -63,6 +64,7 @@ Implements `AgentProtocol`. Pass directly to `serve()` or `create_app()`. Proper
 - `files` - A `FileResolver` that reads file references. Without one only inline files can be read.
 - `max_images_per_turn`, `max_image_bytes_per_turn` - Limits on the images one turn sends to a vision model. Negative values raise `ValueError`.
 - `max_history_turns` - How many past turns go to the model; `None` (default) sends the whole thread. A turn is a user message plus everything up to the next user message, so the cut never separates a tool call from its result. The history sent always starts on a user message, so a thread with none sends nothing. When the last turns are very long, fewer than N may be sent. Applies to loaded memory and to a caller-supplied `history`. Only what is sent is cut: memory still stores every turn. Anything but an `int` of at least 1 raises `ValueError`.
+- `use_workspace_name` - `True` (default) ends the system prompt with the name the workspace gave the agent, when it gave one. `False` leaves the line out, for a `role` that already names the agent. `agent_label(metadata=None) -> str | None` returns the name either way: from the running turn, or from the `metadata` given. At most 60 characters, written by the workspace's people: a name, never an instruction.
 
 ---
 
@@ -177,7 +179,7 @@ class AgentInput(BaseModel):
 - `parts` - The whole turn: text and files. See [Parts and files](#parts-and-files).
 - `history` - Previous turns. With memory configured, persisted history is loaded and used when this is empty; a non-empty caller `history` takes precedence.
 - `tool_schemas` - Caller-supplied tool schemas (for `AgentProtocol` implementations). `Agent` manages its own tools.
-- `metadata` - Free-form. Keys the SDK reads: `session_id` (memory key), `genfleet.memory` (`"off"` skips memory for the turn), `genfleet.caller` (hosted turns: `{role, id, name, channel, private, legacy_tools}`, `name` untrusted; read with `caller_of(metadata)`), `genfleet.tool_audiences` (the platform's per-tool audiences, `tool_audiences_of(metadata)`), `genfleet.model_vision` (`MODEL_VISION_METADATA_KEY`: the platform's model for the agent takes images; read only when `vision` is left out and the platform's model client is in use), `genfleet.history` (prior turns; only honoured by `serve(accept_history=True)`, and removed before the agent sees metadata).
+- `metadata` - Free-form. Keys the SDK reads: `session_id` (memory key), `genfleet.memory` (`"off"` skips memory for the turn), `genfleet.caller` (hosted turns: `{role, id, name, channel, private, legacy_tools}`, `name` untrusted; read with `caller_of(metadata)`), `genfleet.tool_audiences` (the platform's per-tool audiences, `tool_audiences_of(metadata)`), `genfleet.model_vision` (`MODEL_VISION_METADATA_KEY`: the platform's model for the agent takes images; read only when `vision` is left out and the platform's model client is in use), `genfleet.agent_label` (the name the workspace gave the agent; read with `agent_label(metadata)`), `genfleet.history` (prior turns; only honoured by `serve(accept_history=True)`, and removed before the agent sees metadata).
 
 ### AgentOutput
 
