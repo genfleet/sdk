@@ -66,6 +66,20 @@ Every tool `load_tools()` returns carries its manifest slug, so the platform's
 per-tool settings (audience, approval) can name it by slug. `[mcps]` entries
 are not returned; MCP servers go in `Agent(mcps=...)`.
 
+### Tools a workspace adds
+
+A workspace that installed your agent can add published tools to it. You do
+nothing for that: on the platform `Agent` offers them to the model next to
+yours. A tool of yours keeps its name, and an added tool with the same name is
+left out with a logged warning. An added tool is for operators only until the
+workspace opens it to customers, and the workspace's approval setting holds its
+calls like any other tool's.
+
+If your agent runs its own loop instead of using `Agent`, call `added_tools()`.
+It returns `ToolWrapper` objects, empty when nothing was added or off the
+platform. Offer one on a turn only when `may_offer(caller_of(metadata), ...)`
+allows it, with `tool_audiences_of(metadata)` first: its key is the tool's slug.
+
 ## A complete agent
 
 ```python

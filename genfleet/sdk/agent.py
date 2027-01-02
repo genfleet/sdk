@@ -8,6 +8,7 @@ import logging
 import time
 import uuid
 from collections.abc import Callable, Iterable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, AsyncIterator, Literal, NamedTuple
 
@@ -88,6 +89,7 @@ from .tool_turn import _current as _tool_turn_var
 from ._text_calls import could_be_tool_call_text, tool_calls_in_text
 from .protocol import ToolProtocol
 from .tool import ToolWrapper, wrap_tool
+from .tools_loader import added_tools
 from .skills import Skill, load_skills, pinned_revision
 from .storage_limit import StorageLimitExceeded
 
@@ -253,6 +255,35 @@ def _local_tools_of(
     return tools
 
 
+def _place_added_tools(
+    tools: dict[str, ToolProtocol], added: Iterable[ToolWrapper], *, skills_configured: bool
+) -> set[str]:
+    """Put the tools the workspace added into ``tools``; their names.
+
+    The agent was written without them, so one never takes a name the agent
+    already uses, nor a reserved one: it is skipped with a warning. One the
+    agent already holds (the same slug, from `load_tools` or `added_tools`) is
+    left as the agent placed it.
+    """
+    held = {marking.slug for tool in tools.values() if (marking := _marking_of(tool)).slug}
+    placed: set[str] = set()
+    for tool in added:
+        name = tool.schema().name
+        if tool.slug in held:
+            continue
+        reason = _reserved_name(name, skills_configured)
+        if name == SEARCH_TOOL_NAME:
+            reason = f"tool name {SEARCH_TOOL_NAME!r} is the built-in document search's"
+        if name in tools:
+            reason = f"the agent already has a tool of that name ({_source_of(tools[name])})"
+        if reason:
+            log.warning("added tool %r (%s) skipped: %s", name, tool.slug, reason)
+            continue
+        tools[name] = tool
+        placed.add(name)
+    return placed
+
+
 def _source_of(tool: ToolProtocol) -> str:
     return tool.source if isinstance(tool, ConnectorTool) else "the agent's own tool"
 
@@ -385,6 +416,10 @@ class Agent:
     (`genfleet.sdk.retrieval`). A tool of yours with that name, an MCP
     server's or a connection's is kept and the built-in one is left out,
     with a logged warning.
+
+    On the platform the model is also offered the tools the workspace added
+    to the agent (`added_tools`), to operators only until the workspace opens
+    one to customers. A tool of the agent's own keeps its name.
     """
 
     def __init__(
@@ -448,6 +483,10 @@ class Agent:
         # Functions become ToolWrappers, ToolProtocol objects are held as is,
         # and on a name collision a function wins (`_local_tools_of`).
         self._local_tools = _local_tools_of(tools or [], skills_configured=bool(self._skills))
+        # The tools the workspace added to this agent on the platform.
+        self._added_tools = _place_added_tools(
+            self._local_tools, added_tools(), skills_configured=bool(self._skills)
+        )
 
         # The platform's document search, offered on the turns the platform
         # says so (`_offers_search`).
@@ -1047,7 +1086,10 @@ class Agent:
         names = set()
         for n, w in self._local_tools.items():
             marking = _marking_of(w)
-            if may_offer(caller, effective_audiences(n, marking.slug, marking.audiences, overrides)):
+            # The grace flag covers the tools an agent had before roles
+            # existed, never one the workspace added to it.
+            asking = replace(caller, legacy_tools=False) if caller and n in self._added_tools else caller
+            if may_offer(asking, effective_audiences(n, marking.slug, marking.audiences, overrides)):
                 names.add(n)
         names |= {
             n for n, spec in self._mcp_tools.items()
@@ -1266,6 +1308,10 @@ class Agent:
                     if isinstance(local, ConnectorTool):
                         _warn_connector_shadowed(name, local, "an MCP tool")
                         del self._local_tools[name]
+                    elif name in self._added_tools:
+                        log.warning("added tool %r skipped: an MCP tool has that name", name)
+                        del self._local_tools[name]
+                        self._added_tools.discard(name)
                     elif not isinstance(local, ToolWrapper):
                         log.warning("tool %r skipped: the name is taken by an MCP tool", name)
                         del self._local_tools[name]

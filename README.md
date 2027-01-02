@@ -618,6 +618,7 @@ Token usage (input/output/total tokens) is tracked automatically for OpenAI, Ant
 | `ToolLinks` / `normalise_link` | Class / Function | The links a tool may fetch on this turn; the form links are compared in |
 | `ToolCache` | Class | A tool's cache: `get(key)` / `put(key, value, ttl_seconds)` |
 | `load_tools`, `ToolResolver`, `LocalToolResolver`, `ToolResolutionError` | Function / Classes / Exception | Load manifest-declared tools |
+| `added_tools` | Function | The tools a workspace added to the agent, for code that does not use `Agent` |
 | `AgentManifest`, `ToolManifest`, `ToolRef`, `ConfigField`, `SecretField`, `ContentSpec`, `ConnectorSlot`, `SettingSpec`, `SendSpec`, `AcceptSpec`, `ManifestError`, `load_agent_manifest`, `load_tool_manifest` | Models / Exception / Functions | Parse and validate `agent.toml` and `genfleet.toml` manifests |
 | `Caller`, `caller_of`, `is_hosted`, `may_offer`, `tool_audiences_of`, `Audience`, `EVERYONE`, `OPERATOR_ONLY` | Model / Functions / Constants | Caller roles and tool audience filtering |
 | `send_message`, `send_message_tool`, `ChannelSendError` | Functions / Exception | Outbound channel messages and templates |
