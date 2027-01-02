@@ -34,6 +34,7 @@ import functools
 import importlib.machinery
 import importlib.util
 import inspect
+import json
 import logging
 import os
 import sys
@@ -42,6 +43,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Callable, Protocol, runtime_checkable
 
+from .caller import OPERATOR_ONLY
 from .manifest import (
     AgentManifest,
     ManifestError,
@@ -57,6 +59,10 @@ from .tool_context import TOOLS_ROOT_ENV
 # Exists because an agent's own idea of where it lives is computed when the
 # code is written and can be wrong once the artifact is relocated.
 AGENT_ROOT_ENV = "GENFLEET_AGENT_ROOT"
+
+#: Set by the platform when the workspace added tools to the agent: a JSON list
+#: of slugs, each mounted under `TOOLS_ROOT_ENV` like the manifest's own.
+ADDED_TOOLS_ENV = "GENFLEET_ADDED_TOOLS"
 
 logger = logging.getLogger(__name__)
 
@@ -316,6 +322,10 @@ def _load_module(slug: str, file: Path, directory: Path) -> ModuleType:
     module_name = f"{_MOUNTED_PACKAGE}.{scope}_{name}".replace("-", "_")
     cached = sys.modules.get(module_name)
     if cached is not None:
+        if getattr(cached, "__file__", None) != str(file):
+            # `@a/b_c` and `@a_b/c` share one module name. Returning the cached
+            # module would run one tool's code under the other's name.
+            raise ToolResolutionError(f"{slug}: another mounted tool already uses the module name {module_name}.")
         return cached
     _ensure_mounted_package()
 
@@ -444,6 +454,46 @@ def load_tools(
             raise ToolResolutionError(f"{spec.name}: {exc}") from exc
         resolved.append(_with_slug(fn, ref.slug))
     return resolved
+
+
+def added_tools() -> list[ToolWrapper]:
+    """The tools the workspace added to this agent, on top of its own.
+
+    A workspace can add a published tool to an agent it installed. `Agent`
+    offers those to the model by itself, so code that builds an `Agent` needs
+    nothing. Call this from an agent that runs its own loop, and check each
+    tool's ``audiences`` with `may_offer`, clearing the grace flag first
+    (``replace(caller, legacy_tools=False)``): it covers the tools an agent
+    had before roles existed, never one added to it.
+
+    Each carries its slug and is for operators only until the workspace opens
+    it to customers, whatever its author marked: nobody reviewed the tool
+    together with this agent. Empty off the platform and when nothing was
+    added. A tool that can't be loaded is left out with a logged warning,
+    never an error: the agent was built without it.
+    """
+    root, listed = os.environ.get(TOOLS_ROOT_ENV), os.environ.get(ADDED_TOOLS_ENV)
+    if not root or not listed:
+        return []
+    try:
+        slugs = json.loads(listed)
+    except ValueError:
+        slugs = None
+    if not isinstance(slugs, list):
+        logger.warning("added tools skipped: %s is not a JSON list", ADDED_TOOLS_ENV)
+        return []
+    resolver = MountedToolResolver(root)
+    tools: list[ToolWrapper] = []
+    for slug in slugs:
+        try:
+            tool = wrap_tool(resolver.resolve(ToolRef(slug=slug)), slug=slug)
+        except Exception as exc:  # noqa: BLE001 — one bad tool, not the agent
+            logger.warning("added tool %r skipped: %s", slug, exc)
+            continue
+        tool.audiences = OPERATOR_ONLY
+        tool.added = True
+        tools.append(tool)
+    return tools
 
 
 def _with_slug(fn: Callable, slug: str) -> Callable:

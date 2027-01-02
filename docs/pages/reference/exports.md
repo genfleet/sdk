@@ -116,6 +116,7 @@ from genfleet.sdk import (
     ToolSecretError,
     tool_env_namespace,
     load_tools,
+    added_tools,
     ToolResolver,
     LocalToolResolver,
     ToolResolutionError,

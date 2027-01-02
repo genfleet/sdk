@@ -193,6 +193,9 @@ class ToolWrapper:
         #: named an approver for it. Only then does a marked tool run and hold
         #: its own call.
         self.holds_own_call = holds_own_call
+        #: Set by ``added_tools``: the workspace added this tool, the agent's
+        #: author did not. The ``legacy_tools`` grace flag never opens it.
+        self.added = False
         #: Parameters annotated `ToolContext`, filled at call time.
         self._context_params = _context_params(fn)
 
@@ -212,10 +215,12 @@ class ToolWrapper:
 
     def with_slug(self, slug: str) -> ToolWrapper:
         """A copy carrying ``slug``; the original is left untouched."""
-        return ToolWrapper(
+        copy = ToolWrapper(
             fn=self._fn, schema=self._schema, audiences=self.audiences, slug=slug,
             sensitive=self.sensitive, holds_own_call=self.holds_own_call,
         )
+        copy.added = self.added
+        return copy
 
     def schema(self) -> ToolSchema:
         return self._schema

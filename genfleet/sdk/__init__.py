@@ -115,6 +115,7 @@ from .tools_loader import (
     LocalToolResolver,
     ToolResolutionError,
     ToolResolver,
+    added_tools,
     load_tools,
 )
 
@@ -220,6 +221,7 @@ __all__ = [
     "load_agent_manifest",
     "load_tool_manifest",
     # Tools
+    "added_tools",
     "load_tools",
     "ToolResolver",
     "LocalToolResolver",
