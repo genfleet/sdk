@@ -1088,7 +1088,7 @@ class Agent:
             marking = _marking_of(w)
             # The grace flag covers the tools an agent had before roles
             # existed, never one the workspace added to it.
-            asking = replace(caller, legacy_tools=False) if caller and n in self._added_tools else caller
+            asking = replace(caller, legacy_tools=False) if caller and getattr(w, "added", False) else caller
             if may_offer(asking, effective_audiences(n, marking.slug, marking.audiences, overrides)):
                 names.add(n)
         names |= {

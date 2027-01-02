@@ -462,7 +462,9 @@ def added_tools() -> list[ToolWrapper]:
     A workspace can add a published tool to an agent it installed. `Agent`
     offers those to the model by itself, so code that builds an `Agent` needs
     nothing. Call this from an agent that runs its own loop, and check each
-    tool's ``audiences`` with `may_offer` as for any other tool.
+    tool's ``audiences`` with `may_offer`, clearing the grace flag first
+    (``replace(caller, legacy_tools=False)``): it covers the tools an agent
+    had before roles existed, never one added to it.
 
     Each carries its slug and is for operators only until the workspace opens
     it to customers, whatever its author marked: nobody reviewed the tool
@@ -489,6 +491,7 @@ def added_tools() -> list[ToolWrapper]:
             logger.warning("added tool %r skipped: %s", slug, exc)
             continue
         tool.audiences = OPERATOR_ONLY
+        tool.added = True
         tools.append(tool)
     return tools
 

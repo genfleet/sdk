@@ -142,6 +142,17 @@ async def test_the_grace_flag_does_not_open_it_to_customers(mount, monkeypatch):
     assert provider.offered == [{"own"}]
 
 
+@pytest.mark.parametrize("reslug", [False, True])
+async def test_nor_when_the_agent_passes_it_in_itself(mount, monkeypatch, reslug):
+    mount({SLUG: body("lookup")})
+    provider = _Provider()
+    passed = [t.with_slug(SLUG) if reslug else t for t in added_tools()]
+
+    await run(build(monkeypatch, provider, passed), {**CUSTOMER, "legacy_tools": True})
+
+    assert provider.offered == [set()]
+
+
 async def test_a_customer_turn_cannot_call_it_by_name(mount, monkeypatch):
     mount({SLUG: body("lookup")})
     provider = _Provider(call="lookup")

@@ -77,8 +77,11 @@ calls like any other tool's.
 
 If your agent runs its own loop instead of using `Agent`, call `added_tools()`.
 It returns `ToolWrapper` objects, empty when nothing was added or off the
-platform. Offer one on a turn only when `may_offer(caller_of(metadata), ...)`
-allows it, with `tool_audiences_of(metadata)` first: its key is the tool's slug.
+platform. Offer one on a turn only when `may_offer(caller, ...)` allows it, with
+`tool_audiences_of(metadata)` first: its key is the tool's slug. When
+`caller_of(metadata)` returns a caller, pass
+`dataclasses.replace(caller, legacy_tools=False)`: that flag is for the tools the
+agent had before roles existed, so it must not open an added tool to customers.
 
 ## A complete agent
 
